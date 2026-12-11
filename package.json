@@ -1,0 +1,19 @@
+{
+  "name": "project-management",
+  "version": "1.0.0",
+  "description": "beginner project mng application",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node index.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SiddharthaGupta-2005/project_mng.git"
+  },
+  "author": "siddhartha",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/SiddharthaGupta-2005/project_mng/issues"
+  },
+  "homepage": "https://github.com/SiddharthaGupta-2005/project_mng#readme"
+}
