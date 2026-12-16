@@ -123,7 +123,7 @@ const createTaskValidator = () => {
     body("title").trim().notEmpty().withMessage("Task title is required"),
     body("description").optional().trim(),
     body("assignedTo")
-      .optional()
+      .optional({ values: "falsy" })
       .isMongoId()
       .withMessage("assignedTo must be a valid user ID"),
     body("status")
@@ -144,7 +144,7 @@ const updateTaskValidator = () => {
       .withMessage("Task title cannot be empty"),
     body("description").optional().trim(),
     body("assignedTo")
-      .optional()
+      .optional({ values: "falsy" })
       .isMongoId()
       .withMessage("assignedTo must be a valid user ID"),
     body("status")
