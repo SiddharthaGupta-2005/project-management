@@ -1,22 +1,29 @@
+import express from "express";
 import mongoose from "mongoose";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
+import { errorHandler } from "../../src/middlewares/error.middleware.js";
+import { createAuthRateLimiter } from "../../src/middlewares/rate-limit.middleware.js";
+import { sanitizeRequest } from "../../src/middlewares/sanitize.middleware.js";
 import { User } from "../../src/models/user.models.js";
 import { Project } from "../../src/models/project.models.js";
 import { ProjectMember } from "../../src/models/projectmember.models.js";
 import {
   clearMongoCollections,
   startMemoryMongo,
+  startTestSmtpServer,
   stopMemoryMongo,
 } from "./helpers.js";
 
 describe("Express HTTP wiring, CORS, cookies, and middleware order", () => {
   let mongo;
+  let mongoUri;
 
   beforeAll(async () => {
     const started = await startMemoryMongo();
     mongo = started.mongo;
+    mongoUri = started.uri;
   });
 
   beforeEach(async () => {
@@ -87,6 +94,7 @@ describe("Express HTTP wiring, CORS, cookies, and middleware order", () => {
       email: "cookieuser@example.com",
       username: "cookieuser",
       password: "Password123",
+      isEmailVerified: true,
     });
 
     const loginRes = await request(app)
@@ -242,5 +250,194 @@ describe("Express HTTP wiring, CORS, cookies, and middleware order", () => {
     expect(
       disallowedMultiRes.headers["access-control-allow-origin"]
     ).toBeUndefined();
+  });
+
+  it("sets helmet security headers and disables x-powered-by", async () => {
+    const res = await request(app).get("/api/v1/healthcheck/");
+
+    expect(res.status).toBe(200);
+    expect(res.headers["x-powered-by"]).toBeUndefined();
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["x-frame-options"]).toBe("SAMEORIGIN");
+    expect(res.headers["content-security-policy"]).toBeDefined();
+    expect(res.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+  });
+
+  it("enforces rate limiting (429) via createAuthRateLimiter on an isolated Express app", async () => {
+    const rateLimitedApp = express();
+    rateLimitedApp.use(
+      "/api/v1/auth",
+      createAuthRateLimiter({ limit: 2, windowMs: 60_000 })
+    );
+    rateLimitedApp.post("/api/v1/auth/login", (_req, res) => {
+      res.status(200).json({ ok: true });
+    });
+    rateLimitedApp.use(errorHandler);
+
+    const first = await request(rateLimitedApp).post("/api/v1/auth/login");
+    const second = await request(rateLimitedApp).post("/api/v1/auth/login");
+    const third = await request(rateLimitedApp).post("/api/v1/auth/login");
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(third.status).toBe(429);
+    expect(third.body).toMatchObject({
+      statusCode: 429,
+      success: false,
+      message: "Too many authentication attempts. Please try again later.",
+    });
+  });
+
+  it("rejects non-string login payloads and sanitizes $ and . keys from query and body", async () => {
+    await User.create({
+      email: "safeuser@example.com",
+      username: "safeuser",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+
+    const nosqlEmailRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: { $ne: "" }, password: "Password123" });
+    expect([400, 422]).toContain(nosqlEmailRes.status);
+    expect(nosqlEmailRes.body.success).toBe(false);
+
+    const arrayUserRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ username: ["safeuser"], password: "Password123" });
+    expect([400, 422]).toContain(arrayUserRes.status);
+
+    const objectPasswordRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "safeuser@example.com", password: { $gt: "" } });
+    expect([400, 422]).toContain(objectPasswordRes.status);
+
+    // Verify sanitizeRequest strips $ and . keys in-place on both body and query
+    const probeApp = express();
+    probeApp.use(express.json());
+    probeApp.use(sanitizeRequest);
+    probeApp.post("/probe", (req, res) => {
+      res.status(200).json({ body: req.body, query: req.query });
+    });
+
+    const probeRes = await request(probeApp)
+      .post("/probe?safe=1&$where=evil&user.role=admin")
+      .send({
+        safe: "ok",
+        $ne: "injected",
+        "dotted.key": "injected",
+        nested: { $gt: 1, keep: "yes" },
+      });
+
+    expect(probeRes.status).toBe(200);
+    expect(probeRes.body.query).toEqual({ safe: "1" });
+    expect(probeRes.body.body).toEqual({
+      safe: "ok",
+      nested: { keep: "yes" },
+    });
+  });
+
+  it("blocks unverified account login with 403 resend guidance and allows unauthenticated resend by email", async () => {
+    const smtp = await startTestSmtpServer();
+    process.env.MAILTRAP_SMTP_HOST = "127.0.0.1";
+    process.env.MAILTRAP_SMTP_PORT = String(smtp.port);
+    process.env.MAILTRAP_SMTP_USER = "test-user";
+    process.env.MAILTRAP_SMTP_PASS = "test-pass";
+
+    try {
+      await User.create({
+        email: "pending@example.com",
+        username: "pendinguser",
+        password: "Password123",
+        isEmailVerified: false,
+      });
+
+      const unverifiedLogin = await request(app)
+        .post("/api/v1/auth/login")
+        .send({ email: "pending@example.com", password: "Password123" });
+
+      expect(unverifiedLogin.status).toBe(403);
+      expect(unverifiedLogin.body.success).toBe(false);
+      expect(unverifiedLogin.body.message).toContain(
+        "/api/v1/auth/resend-email-verification"
+      );
+
+      const resendRes = await request(app)
+        .post("/api/v1/auth/resend-email-verification")
+        .send({ email: "pending@example.com" });
+
+      expect(resendRes.status).toBe(200);
+      expect(resendRes.body.success).toBe(true);
+      expect(smtp.messages).toHaveLength(1);
+      expect(smtp.messages[0].decoded).toContain("verify-email/");
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it("returns 404 for unauthenticated /images/... static paths", async () => {
+    const res = await request(app).get("/images/example-attachment.txt");
+    expect(res.status).toBe(404);
+    expect(res.body.success).toBe(false);
+  });
+
+  it("rejects non-string payloads on authenticated project, member, task, and note endpoints with 422", async () => {
+    const admin = await User.create({
+      email: "payloadadmin@example.com",
+      username: "payloadadmin",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+    const token = admin.generateAccessToken();
+    const project = await Project.create({
+      name: "Valid Project",
+      createdBy: admin._id,
+    });
+    await ProjectMember.create({
+      project: project._id,
+      user: admin._id,
+      role: "admin",
+    });
+
+    const cases = [
+      ["post", "/api/v1/projects", { name: ["arr1", "arr2"] }],
+      ["post", "/api/v1/projects", { name: { $ne: "x" } }],
+      ["put", `/api/v1/projects/${project._id}`, { name: ["arr1", "arr2"] }],
+      ["put", `/api/v1/projects/${project._id}`, { name: { $ne: "x" } }],
+      [
+        "post",
+        `/api/v1/projects/${project._id}/members`,
+        { email: ["x@example.com"], role: "member" },
+      ],
+      ["post", `/api/v1/tasks/${project._id}`, { title: ["t1"] }],
+      ["post", `/api/v1/notes/${project._id}`, { content: ["n1"] }],
+    ];
+
+    for (const [method, url, payload] of cases) {
+      const res = await request(app)
+        [method](url)
+        .set("Authorization", `Bearer ${token}`)
+        .send(payload);
+      expect(res.status, `${method.toUpperCase()} ${url} ${JSON.stringify(payload)}`).toBe(422);
+      expect(res.body.success).toBe(false);
+    }
+  });
+
+  it("returns 200 on healthcheck when MongoDB is connected and 503 when disconnected", async () => {
+    const connectedRes = await request(app).get("/api/v1/healthcheck/");
+    expect(connectedRes.status).toBe(200);
+    expect(connectedRes.body.data.status).toBe("OK");
+    expect(connectedRes.body.data.database).toBe("connected");
+
+    await mongoose.disconnect();
+    try {
+      const disconnectedRes = await request(app).get("/api/v1/healthcheck/");
+      expect(disconnectedRes.status).toBe(503);
+      expect(disconnectedRes.body.success).toBe(false);
+      expect(disconnectedRes.body.data.status).toBe("ERROR");
+      expect(disconnectedRes.body.data.database).toBe("disconnected");
+    } finally {
+      await mongoose.connect(mongoUri);
+    }
   });
 });

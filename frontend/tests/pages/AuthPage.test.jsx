@@ -1,7 +1,7 @@
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockUseAuth, mockLiveApi } = vi.hoisted(() => ({
   mockUseAuth: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("../../src/api/endpoints.js", () => ({
   createApi: vi.fn(() => mockLiveApi),
 }));
 
-import { AuthPage } from "../../src/pages/AuthPage.jsx";
+import { AuthPage, isDemoEnabled } from "../../src/pages/AuthPage.jsx";
 
 describe("AuthPage", () => {
   let loginMock;
@@ -36,6 +36,29 @@ describe("AuthPage", () => {
       register: registerMock,
       enterDemoMode: enterDemoModeMock,
     });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("gates demo workspace via isDemoEnabled helper", () => {
+    expect(isDemoEnabled({ PROD: true })).toBe(false);
+    expect(isDemoEnabled({ PROD: false })).toBe(true);
+    expect(isDemoEnabled({ PROD: false, VITE_ENABLE_DEMO: "false" })).toBe(
+      false
+    );
+    expect(isDemoEnabled({ PROD: true, VITE_ENABLE_DEMO: "true" })).toBe(true);
+  });
+
+  it("hides demo workspace button and divider when VITE_ENABLE_DEMO=false", () => {
+    vi.stubEnv("VITE_ENABLE_DEMO", "false");
+    render(<AuthPage />);
+
+    expect(
+      screen.queryByRole("button", { name: "Try the demo workspace" })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("or")).not.toBeInTheDocument();
   });
 
   it("submits email payload when identifier includes @ and username payload otherwise", async () => {

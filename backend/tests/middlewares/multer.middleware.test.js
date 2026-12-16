@@ -1,3 +1,5 @@
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { describe, expect, it, vi } from "vitest";
 import { upload } from "../../src/middlewares/multer.middleware.js";
@@ -11,7 +13,8 @@ describe("multer upload middleware", () => {
     });
   });
 
-  it("stores files in resolved public/images directory and sanitizes filenames", () => {
+  it("stores files in resolved public/images directory and sanitizes filenames and extensions", () => {
+    delete process.env.UPLOAD_DIR;
     const destCb = vi.fn();
     upload.storage.getDestination({}, { originalname: "report.pdf" }, destCb);
     expect(destCb).toHaveBeenCalledWith(null, path.resolve("public", "images"));
@@ -27,6 +30,28 @@ describe("multer upload middleware", () => {
       null,
       "1700000000000-My_Spec__v1_2__final_.pdf"
     );
+
+    const weirdExtCb = vi.fn();
+    upload.storage.getFilename(
+      {},
+      { originalname: "notes.t x$t" },
+      weirdExtCb
+    );
+    const generated = weirdExtCb.mock.calls[0][1];
+    expect(generated).toBe("1700000000000-notes.t_x_t");
+    expect(generated).toMatch(/^[a-zA-Z0-9._-]+$/);
+  });
+
+  it("respects UPLOAD_DIR environment variable", () => {
+    const customDir = fs.mkdtempSync(path.join(os.tmpdir(), "pc-upload-"));
+    try {
+      process.env.UPLOAD_DIR = customDir;
+      const destCb = vi.fn();
+      upload.storage.getDestination({}, { originalname: "a.txt" }, destCb);
+      expect(destCb).toHaveBeenCalledWith(null, path.resolve(customDir));
+    } finally {
+      fs.rmSync(customDir, { recursive: true, force: true });
+    }
   });
 
   it.each([

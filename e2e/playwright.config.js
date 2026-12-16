@@ -47,6 +47,9 @@ export default defineConfig({
       url: `${BACKEND_URL}/api/v1/healthcheck/`,
       timeout: 120000,
       reuseExistingServer: false,
+      env: {
+        AUTH_RATE_LIMIT_MAX: "200",
+      },
     },
     {
       command: "npm run dev -- --port 5174 --strictPort",
@@ -56,6 +59,7 @@ export default defineConfig({
       reuseExistingServer: false,
       env: {
         VITE_API_BASE_URL: `${BACKEND_URL}/api/v1`,
+        VITE_ENABLE_DEMO: "true",
       },
     },
   ],

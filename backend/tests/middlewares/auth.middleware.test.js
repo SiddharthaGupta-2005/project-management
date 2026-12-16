@@ -17,6 +17,7 @@ vi.mock("../../src/models/projectmember.models.js", () => ({
 import { User } from "../../src/models/user.models.js";
 import { ProjectMember } from "../../src/models/projectmember.models.js";
 import {
+  optionalVerifyJWT,
   validateProjectPermission,
   verifyJWT,
 } from "../../src/middlewares/auth.middleware.js";
@@ -123,6 +124,58 @@ describe("auth middleware", () => {
       expect(err).toBeInstanceOf(ApiError);
       expect(err.statusCode).toBe(401);
       expect(err.message).toBe("Invalid access token");
+    });
+  });
+
+  describe("optionalVerifyJWT", () => {
+    it("calls next() without setting req.user when no token is provided", async () => {
+      const req = {
+        cookies: {},
+        header: vi.fn(() => undefined),
+      };
+      const next = vi.fn();
+
+      optionalVerifyJWT(req, {}, next);
+      await flushAsync();
+
+      expect(req.user).toBeUndefined();
+      expect(next).toHaveBeenCalledWith();
+    });
+
+    it("attaches req.user when a valid accessToken is present", async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const token = jwt.sign({ _id: userId }, process.env.ACCESS_TOKEN_SECRET);
+      const safeUser = { _id: userId, username: "ananya" };
+      User.findById.mockReturnValueOnce({
+        select: vi.fn().mockResolvedValueOnce(safeUser),
+      });
+
+      const req = {
+        cookies: {},
+        header: vi.fn(() => `Bearer ${token}`),
+      };
+      const next = vi.fn();
+
+      optionalVerifyJWT(req, {}, next);
+      await flushAsync();
+
+      expect(req.user).toEqual(safeUser);
+      expect(next).toHaveBeenCalledWith();
+    });
+
+    it("ignores invalid tokens and calls next() without throwing", async () => {
+      const badToken = jwt.sign({ _id: "123" }, "wrong-secret");
+      const req = {
+        cookies: { accessToken: badToken },
+        header: vi.fn(),
+      };
+      const next = vi.fn();
+
+      optionalVerifyJWT(req, {}, next);
+      await flushAsync();
+
+      expect(req.user).toBeUndefined();
+      expect(next).toHaveBeenCalledWith();
     });
   });
 

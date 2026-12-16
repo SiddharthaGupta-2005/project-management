@@ -15,7 +15,7 @@ describe("frontend DOM bootstrap (src/main.jsx)", () => {
     vi.resetModules();
   });
 
-  it("applies stored accent theme and mounts AuthProvider + App into #root", async () => {
+  it("applies stored accent theme and mounts ErrorBoundary + AuthProvider + App into #root", async () => {
     const tealHex = THEMES.find(([name]) => name === "Teal")[1];
     localStorage.setItem("project-camp-accent", tealHex);
 
@@ -35,5 +35,23 @@ describe("frontend DOM bootstrap (src/main.jsx)", () => {
       await screen.findByRole("heading", { name: "Sign in" })
     ).toBeInTheDocument();
     expect(root.innerHTML).not.toBe("");
+  });
+
+  it("renders ErrorBoundary fallback when window path is unknown or child fails after bootstrap", async () => {
+    window.history.replaceState({}, "", "/unknown-bootstrap-route");
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(401, { message: "Unauthorized" }))
+    );
+
+    await import("../src/main.jsx");
+
+    expect(
+      await screen.findByRole("heading", { name: "404 — Page not found" })
+    ).toBeInTheDocument();
   });
 });

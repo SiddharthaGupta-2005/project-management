@@ -181,6 +181,18 @@ describe("auth controllers", () => {
   });
 
   describe("loginUser", () => {
+    it("throws 400 when non-string credentials are provided to loginUser", async () => {
+      const next = vi.fn();
+      loginUser(
+        { body: { email: { $ne: "" }, password: "secret" } },
+        createMockRes(),
+        next
+      );
+      await flushAsync();
+
+      expect(next.mock.calls[0][0].statusCode).toBe(400);
+    });
+
     it("throws 400 if neither username nor email is provided", async () => {
       const next = vi.fn();
       loginUser({ body: { password: "secret" } }, createMockRes(), next);
@@ -218,10 +230,31 @@ describe("auth controllers", () => {
       expect(next.mock.calls[0][0].statusCode).toBe(401);
     });
 
-    it("sets httpOnly cookies (secure in production) and returns tokens + user on valid login", async () => {
+    it("throws 403 with resend guidance when user email is not verified", async () => {
+      User.findOne.mockResolvedValueOnce({
+        _id: "u-1",
+        isEmailVerified: false,
+        isPasswordCorrect: vi.fn().mockResolvedValueOnce(true),
+      });
+      const next = vi.fn();
+      loginUser(
+        { body: { username: "ananya", password: "secret" } },
+        createMockRes(),
+        next
+      );
+      await flushAsync();
+
+      const err = next.mock.calls[0][0];
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err.statusCode).toBe(403);
+      expect(err.message).toContain("/api/v1/auth/resend-email-verification");
+    });
+
+    it("sets httpOnly cookies (secure in production), hashes stored refreshToken, and returns tokens + user on valid login", async () => {
       process.env.NODE_ENV = "production";
       const foundUser = {
         _id: "u-1",
+        isEmailVerified: true,
         isPasswordCorrect: vi.fn().mockResolvedValueOnce(true),
       };
       const tokenUser = {
@@ -249,9 +282,15 @@ describe("auth controllers", () => {
       );
       await flushAsync();
 
+      const expectedRefreshHash = crypto
+        .createHash("sha256")
+        .update("ref-tok")
+        .digest("hex");
+
       expect(User.findOne).toHaveBeenCalledWith({
         $or: [{ email: "ananya@example.com" }],
       });
+      expect(tokenUser.refreshToken).toBe(expectedRefreshHash);
       expect(res.cookie).toHaveBeenCalledWith("accessToken", "acc-tok", {
         httpOnly: true,
         secure: true,
@@ -267,6 +306,45 @@ describe("auth controllers", () => {
         user: sanitizedUser,
         accessToken: "acc-tok",
         refreshToken: "ref-tok",
+      });
+    });
+
+    it("respects COOKIE_SAME_SITE, COOKIE_SECURE, and COOKIE_DOMAIN configuration", async () => {
+      process.env.COOKIE_SAME_SITE = "none";
+      process.env.COOKIE_SECURE = "false";
+      process.env.COOKIE_DOMAIN = ".example.com";
+
+      const foundUser = {
+        _id: "u-1",
+        isEmailVerified: true,
+        isPasswordCorrect: vi.fn().mockResolvedValueOnce(true),
+      };
+      const tokenUser = {
+        _id: "u-1",
+        generateAccessToken: vi.fn(() => "acc-tok"),
+        generateRefreshToken: vi.fn(() => "ref-tok"),
+        save: vi.fn().mockResolvedValueOnce(undefined),
+      };
+      User.findOne.mockResolvedValueOnce(foundUser);
+      User.findById
+        .mockResolvedValueOnce(tokenUser)
+        .mockReturnValueOnce({
+          select: vi.fn().mockResolvedValueOnce({ _id: "u-1" }),
+        });
+
+      const res = createMockRes();
+      loginUser(
+        { body: { username: "ananya", password: "secret" } },
+        res,
+        vi.fn()
+      );
+      await flushAsync();
+
+      expect(res.cookie).toHaveBeenCalledWith("accessToken", "acc-tok", {
+        httpOnly: true,
+        secure: true,
+        sameSite: "none",
+        domain: ".example.com",
       });
     });
   });
@@ -409,6 +487,41 @@ describe("auth controllers", () => {
       );
       expect(res3.status).toHaveBeenCalledWith(200);
     });
+
+    it("resendEmailVerification supports unauthenticated email fallback and rejects missing user/email", async () => {
+      const nextMissing = vi.fn();
+      resendEmailVerification({ body: {} }, createMockRes(), nextMissing);
+      await flushAsync();
+      expect(nextMissing.mock.calls[0][0].statusCode).toBe(401);
+
+      const userDoc = {
+        email: "a@example.com",
+        username: "ananya",
+        isEmailVerified: false,
+        generateTemporaryToken: () => ({
+          unHashedToken: "fallback-tok",
+          hashedToken: "fallback-hash",
+          tokenExpiry: 123456,
+        }),
+        save: vi.fn().mockResolvedValueOnce(undefined),
+      };
+      User.findOne.mockResolvedValueOnce(userDoc);
+      const res = createMockRes();
+      resendEmailVerification(
+        {
+          body: { email: "  A@Example.com " },
+          protocol: "https",
+          get: vi.fn(() => "api.example.com"),
+        },
+        res,
+        vi.fn()
+      );
+      await flushAsync();
+
+      expect(User.findOne).toHaveBeenCalledWith({ email: "a@example.com" });
+      expect(sendEmail).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
   });
 
   describe("refreshAccessToken", () => {
@@ -452,14 +565,38 @@ describe("auth controllers", () => {
       expect(next.mock.calls[0][0].statusCode).toBe(401);
     });
 
-    it("rotates access and refresh tokens when refresh token is valid", async () => {
+    it("throws 401 when stored refreshToken was cleared/revoked", async () => {
+      const token = jwt.sign({ _id: "u-1" }, process.env.REFRESH_TOKEN_SECRET);
+      User.findById.mockResolvedValueOnce({
+        _id: "u-1",
+        refreshToken: "",
+      });
+
+      const next = vi.fn();
+      refreshAccessToken(
+        { cookies: {}, body: { refreshToken: token } },
+        createMockRes(),
+        next
+      );
+      await flushAsync();
+
+      const err = next.mock.calls[0][0];
+      expect(err.statusCode).toBe(401);
+      expect(err.message).toBe("Refresh token is expired or used");
+    });
+
+    it("rotates access and refresh tokens when refresh token hash matches", async () => {
       const incoming = jwt.sign(
         { _id: "u-1" },
         process.env.REFRESH_TOKEN_SECRET
       );
+      const incomingHash = crypto
+        .createHash("sha256")
+        .update(incoming)
+        .digest("hex");
       const userDoc = {
         _id: "u-1",
-        refreshToken: incoming,
+        refreshToken: incomingHash,
         generateAccessToken: vi.fn(() => "next-acc"),
         generateRefreshToken: vi.fn(() => "next-ref"),
         save: vi.fn().mockResolvedValueOnce(undefined),
@@ -477,7 +614,11 @@ describe("auth controllers", () => {
       );
       await flushAsync();
 
-      expect(userDoc.refreshToken).toBe("next-ref");
+      const expectedNextHash = crypto
+        .createHash("sha256")
+        .update("next-ref")
+        .digest("hex");
+      expect(userDoc.refreshToken).toBe(expectedNextHash);
       expect(res.cookie).toHaveBeenCalledWith(
         "accessToken",
         "next-acc",
@@ -553,6 +694,7 @@ describe("auth controllers", () => {
         forgotPasswordToken: "h",
         forgotPasswordExpiry: 123,
         password: "old",
+        refreshToken: "old-hash",
         save: vi.fn().mockResolvedValueOnce(undefined),
       };
       User.findOne.mockResolvedValueOnce(userDoc);
@@ -565,12 +707,13 @@ describe("auth controllers", () => {
       await flushAsync();
 
       expect(userDoc.password).toBe("newpass123");
+      expect(userDoc.refreshToken).toBe("");
       expect(userDoc.forgotPasswordToken).toBeUndefined();
       expect(userDoc.forgotPasswordExpiry).toBeUndefined();
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
-    it("changeCurrentPassword rejects incorrect old password (400) and saves new password", async () => {
+    it("changeCurrentPassword rejects incorrect old password (400) and saves new password while clearing refreshToken", async () => {
       const next1 = vi.fn();
       User.findById.mockResolvedValueOnce({
         isPasswordCorrect: vi.fn().mockResolvedValueOnce(false),
@@ -585,6 +728,7 @@ describe("auth controllers", () => {
 
       const userDoc = {
         password: "old",
+        refreshToken: "old-hash",
         isPasswordCorrect: vi.fn().mockResolvedValueOnce(true),
         save: vi.fn().mockResolvedValueOnce(undefined),
       };
@@ -600,6 +744,7 @@ describe("auth controllers", () => {
       );
       await flushAsync();
       expect(userDoc.password).toBe("newPassword123");
+      expect(userDoc.refreshToken).toBe("");
       expect(res.status).toHaveBeenCalledWith(200);
     });
   });

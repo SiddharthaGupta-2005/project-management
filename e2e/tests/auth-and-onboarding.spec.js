@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const CONTROL_URL = "http://127.0.0.1:8101";
+const BACKEND_URL = "http://127.0.0.1:8100";
 
 async function resetServerState() {
   const res = await fetch(`${CONTROL_URL}/reset`, { method: "POST" });
@@ -46,6 +47,14 @@ test.describe("E2E: Auth, SMTP Email Verification, Password Reset, and Theme Per
       )
     ).toBeVisible();
 
+    // 1b. Attempting to sign in before verifying email returns 403 resend guidance
+    await page.getByLabel("Email or username").fill("ananya");
+    await page.getByLabel("Password").fill("Password123");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(
+      page.getByText(/Please verify your email address before signing in/)
+    ).toBeVisible();
+
     // 2. Fetch real SMTP verification email and visit verification route
     const emailsAfterReg = await fetchCapturedEmails();
     expect(emailsAfterReg).toHaveLength(1);
@@ -86,6 +95,12 @@ test.describe("E2E: Auth, SMTP Email Verification, Password Reset, and Theme Per
     );
     expect(persistedAccent).toBe("#047857");
 
+    // Capture refresh token before sign-out & password reset to verify revocation afterward
+    const priorRefreshToken = await page.evaluate(() =>
+      localStorage.getItem("pc_refresh_token")
+    );
+    expect(priorRefreshToken).toBeTruthy();
+
     // 5. Sign out -> Forgot password -> SMTP reset token -> Sign in with new password
     await page.getByLabel("Sign out").click();
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
@@ -116,11 +131,29 @@ test.describe("E2E: Auth, SMTP Email Verification, Password Reset, and Theme Per
       page.getByText("Password reset complete. Sign in with your new password.")
     ).toBeVisible();
 
+    // Prior refresh token issued before password reset must be rejected (401)
+    const revokedRes = await fetch(`${BACKEND_URL}/api/v1/auth/refresh-token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: priorRefreshToken }),
+    });
+    expect(revokedRes.status).toBe(401);
+
     await page.getByLabel("Email or username").fill("ananya@example.com");
     await page.getByLabel("Password").fill("NewSecret456");
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await expect(page.getByText("API connected")).toBeVisible();
+
+    // 6. Unrecognized route renders 404 fallback and Go to home returns to workspace
+    await page.goto("/unrecognized-page-check");
+    await expect(
+      page.getByRole("heading", { name: "404 — Page not found" })
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Go to home" }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByText("API connected")).toBeVisible();
+
     expect(pageErrors).toEqual([]);
   });
 });

@@ -98,6 +98,22 @@ describe("express-validator chains", () => {
         ])
       );
     });
+
+    it("rejects non-string injection payloads on login", async () => {
+      const res = await runValidator(userLoginValidator(), {
+        email: { $ne: "" },
+        username: 12345,
+        password: { $gt: "" },
+      });
+      expect(res.isValid).toBe(false);
+      expect(res.errors).toEqual(
+        expect.arrayContaining([
+          { path: "email", msg: "Email must be a string" },
+          { path: "username", msg: "Username must be a string" },
+          { path: "password", msg: "Password must be a string" },
+        ])
+      );
+    });
   });
 
   describe("password validators", () => {
@@ -148,6 +164,48 @@ describe("express-validator chains", () => {
           msg: "New password must be at least 6 characters long",
         },
       ]);
+    });
+
+    it("rejects non-string inputs in register and password validators", async () => {
+      const regRes = await runValidator(userRegisterValidator(), {
+        email: { $ne: "" },
+        username: ["ananya"],
+        password: 123456,
+        fullName: { bad: true },
+      });
+      const changeRes = await runValidator(userChangeCurrentPasswordValidator(), {
+        oldPassword: { $ne: "" },
+        newPassword: 123456,
+      });
+      const forgotRes = await runValidator(userForgotPasswordValidator(), {
+        email: { $ne: "" },
+      });
+      const resetRes = await runValidator(userResetForgotPasswordValidator(), {
+        newPassword: { $ne: "" },
+      });
+
+      expect(regRes.errors).toEqual(
+        expect.arrayContaining([
+          { path: "email", msg: "Email must be a string" },
+          { path: "username", msg: "Username must be a string" },
+          { path: "password", msg: "Password must be a string" },
+          { path: "fullName", msg: "Full name must be a string" },
+        ])
+      );
+      expect(changeRes.errors).toEqual(
+        expect.arrayContaining([
+          { path: "oldPassword", msg: "Old password must be a string" },
+          { path: "newPassword", msg: "New password must be a string" },
+        ])
+      );
+      expect(forgotRes.errors).toEqual(
+        expect.arrayContaining([{ path: "email", msg: "Email must be a string" }])
+      );
+      expect(resetRes.errors).toEqual(
+        expect.arrayContaining([
+          { path: "newPassword", msg: "New password must be a string" },
+        ])
+      );
     });
   });
 
@@ -305,6 +363,105 @@ describe("express-validator chains", () => {
       expect(okNoteCreate.isValid).toBe(true);
       expect(badNoteUpdate.errors).toEqual([
         { path: "content", msg: "Note content is required" },
+      ]);
+    });
+
+    it("rejects non-string payloads across project, member, task, subtask, and note validators", async () => {
+      const createProjArr = await runValidator(createProjectValidator(), {
+        name: ["arr1", "arr2"],
+        description: { bad: true },
+      });
+      const createProjObj = await runValidator(createProjectValidator(), {
+        name: { $ne: "x" },
+      });
+      const updateProjArr = await runValidator(updateProjectValidator(), {
+        name: ["arr1"],
+        description: 123,
+      });
+      const addMemberArr = await runValidator(addMemberToProjectValidator(), {
+        email: ["x@example.com"],
+        role: ["admin"],
+      });
+      const updateRoleObj = await runValidator(updateMemberRoleValidator(), {
+        newRole: { $ne: "member" },
+      });
+      const createTaskArr = await runValidator(createTaskValidator(), {
+        title: ["t"],
+        description: { $gt: "" },
+        assignedTo: ["123"],
+        status: ["todo"],
+      });
+      const updateTaskArr = await runValidator(updateTaskValidator(), {
+        title: { $ne: "" },
+        description: 99,
+        assignedTo: { $ne: "" },
+        status: { $ne: "done" },
+      });
+      const createSubArr = await runValidator(createSubTaskValidator(), {
+        title: ["sub"],
+      });
+      const updateSubObj = await runValidator(updateSubTaskValidator(), {
+        title: { bad: 1 },
+      });
+      const createNoteArr = await runValidator(createNoteValidator(), {
+        content: ["c"],
+      });
+      const updateNoteObj = await runValidator(updateNoteValidator(), {
+        content: { $ne: "" },
+      });
+
+      expect(createProjArr.isValid).toBe(false);
+      expect(createProjArr.errors).toEqual([
+        { path: "name", msg: "Project name must be a string" },
+        { path: "description", msg: "Project description must be a string" },
+      ]);
+      expect(createProjObj.isValid).toBe(false);
+      expect(createProjObj.errors).toEqual([
+        { path: "name", msg: "Project name must be a string" },
+      ]);
+      expect(updateProjArr.isValid).toBe(false);
+      expect(updateProjArr.errors).toEqual([
+        { path: "name", msg: "Project name must be a string" },
+        { path: "description", msg: "Project description must be a string" },
+      ]);
+      expect(addMemberArr.isValid).toBe(false);
+      expect(addMemberArr.errors).toEqual([
+        { path: "email", msg: "Email must be a string" },
+        { path: "role", msg: "Role must be a string" },
+      ]);
+      expect(updateRoleObj.isValid).toBe(false);
+      expect(updateRoleObj.errors).toEqual([
+        { path: "newRole", msg: "New role must be a string" },
+      ]);
+      expect(createTaskArr.isValid).toBe(false);
+      expect(createTaskArr.errors).toEqual([
+        { path: "title", msg: "Task title must be a string" },
+        { path: "description", msg: "Task description must be a string" },
+        { path: "assignedTo", msg: "assignedTo must be a string" },
+        { path: "status", msg: "Status must be a string" },
+      ]);
+      expect(updateTaskArr.isValid).toBe(false);
+      expect(updateTaskArr.errors).toEqual([
+        { path: "title", msg: "Task title must be a string" },
+        { path: "description", msg: "Task description must be a string" },
+        { path: "assignedTo", msg: "assignedTo must be a string" },
+        { path: "status", msg: "Status must be a string" },
+      ]);
+      expect(createSubArr.isValid).toBe(false);
+      expect(createSubArr.errors).toEqual([
+        { path: "title", msg: "Subtask title must be a string" },
+      ]);
+      expect(updateSubObj.isValid).toBe(false);
+      expect(updateSubObj.errors).toEqual([
+        { path: "title", msg: "Subtask title must be a string" },
+      ]);
+      expect(createNoteArr.isValid).toBe(false);
+      expect(createNoteArr.errors).toEqual([
+        { path: "content", msg: "Note content must be a string" },
+      ]);
+      expect(updateNoteObj.isValid).toBe(false);
+      expect(updateNoteObj.errors).toEqual([
+        { path: "content", msg: "Note content must be a string" },
       ]);
     });
   });

@@ -7,6 +7,7 @@ vi.mock("../../src/models/project.models.js", () => ({
 vi.mock("../../src/models/note.models.js", () => ({
   ProjectNote: {
     find: vi.fn(),
+    countDocuments: vi.fn(),
     findOne: vi.fn(),
     findById: vi.fn(),
     create: vi.fn(),
@@ -36,7 +37,7 @@ function createMockRes() {
 }
 
 describe("note controllers", () => {
-  it("getNotes throws 404 when project is missing and returns sorted notes", async () => {
+  it("getNotes throws 404 when project is missing and returns paginated sorted notes", async () => {
     const projectId = oid();
     Project.findById.mockResolvedValueOnce(null);
     const next = vi.fn();
@@ -45,19 +46,36 @@ describe("note controllers", () => {
     expect(next.mock.calls[0][0].statusCode).toBe(404);
 
     const notes = [{ _id: oid(), content: "Architecture spec" }];
-    const sortMock = vi.fn().mockResolvedValueOnce(notes);
+    const limitMock = vi.fn().mockResolvedValueOnce(notes);
+    const skipMock = vi.fn(() => ({ limit: limitMock }));
+    const sortMock = vi.fn(() => ({ skip: skipMock }));
     Project.findById.mockResolvedValueOnce({ _id: projectId });
+    ProjectNote.countDocuments.mockResolvedValueOnce(12);
     ProjectNote.find.mockReturnValueOnce({
       populate: vi.fn(() => ({ sort: sortMock })),
     });
 
     const res = createMockRes();
-    getNotes({ params: { projectId } }, res, vi.fn());
+    getNotes(
+      { params: { projectId }, query: { page: "2", limit: "5" } },
+      res,
+      vi.fn()
+    );
     await flushAsync();
 
     expect(sortMock).toHaveBeenCalledWith({ createdAt: -1 });
+    expect(skipMock).toHaveBeenCalledWith(5);
+    expect(limitMock).toHaveBeenCalledWith(5);
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json.mock.calls[0][0].data).toEqual(notes);
+    expect(res.json.mock.calls[0][0].pagination).toEqual({
+      page: 2,
+      limit: 5,
+      total: 12,
+      totalPages: 3,
+      hasNextPage: true,
+      hasPrevPage: true,
+    });
   });
 
   it("getNoteById validates noteId (400), handles missing note (404), and fetches populated note (200)", async () => {

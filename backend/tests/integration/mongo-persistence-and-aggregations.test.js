@@ -408,4 +408,321 @@ describe("MongoDB persistence, indexes, $lookup aggregations, cascade deletes, a
     expect(await Task.findById(p2Task._id)).not.toBeNull();
     expect(await ProjectNote.find({ project: p2._id })).toHaveLength(1);
   });
+
+  it("allows identical project names across different users (201) while rejecting same-owner duplicates (409)", async () => {
+    await Project.syncIndexes();
+
+    const alice = await User.create({
+      email: "alice@example.com",
+      username: "alice",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+    const bob = await User.create({
+      email: "bob@example.com",
+      username: "bob",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+
+    const aliceToken = alice.generateAccessToken();
+    const bobToken = bob.generateAccessToken();
+
+    const aliceCreate = await request(app)
+      .post("/api/v1/projects/")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ name: "Marketing", description: "Alice workspace" });
+    expect(aliceCreate.status).toBe(201);
+
+    const bobCreate = await request(app)
+      .post("/api/v1/projects/")
+      .set("Authorization", `Bearer ${bobToken}`)
+      .send({ name: "Marketing", description: "Bob workspace" });
+    expect(bobCreate.status).toBe(201);
+
+    const aliceDuplicate = await request(app)
+      .post("/api/v1/projects/")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ name: "Marketing", description: "Duplicate" });
+    expect(aliceDuplicate.status).toBe(409);
+  });
+
+  it("protects the last remaining project admin from demotion/removal (400) and clears assignedTo when removing a member", async () => {
+    const admin1 = await User.create({
+      email: "admin1@example.com",
+      username: "admin1",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+    const admin2 = await User.create({
+      email: "admin2@example.com",
+      username: "admin2",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+    const member = await User.create({
+      email: "worker@example.com",
+      username: "worker",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+
+    const admin1Token = admin1.generateAccessToken();
+    const admin2Token = admin2.generateAccessToken();
+
+    const project = (
+      await request(app)
+        .post("/api/v1/projects/")
+        .set("Authorization", `Bearer ${admin1Token}`)
+        .send({ name: "RBAC Guard Project" })
+    ).body.data;
+
+    await request(app)
+      .post(`/api/v1/projects/${project._id}/members`)
+      .set("Authorization", `Bearer ${admin1Token}`)
+      .send({ email: "worker@example.com", role: "member" });
+
+    // Last admin cannot be demoted or removed
+    const demoteLast = await request(app)
+      .put(`/api/v1/projects/${project._id}/members/${admin1._id}`)
+      .set("Authorization", `Bearer ${admin1Token}`)
+      .send({ newRole: "member" });
+    expect(demoteLast.status).toBe(400);
+
+    const removeLast = await request(app)
+      .delete(`/api/v1/projects/${project._id}/members/${admin1._id}`)
+      .set("Authorization", `Bearer ${admin1Token}`);
+    expect(removeLast.status).toBe(400);
+
+    // Regression: addMemberToProject must also reject demoting the sole remaining admin (400)
+    const demoteViaAddMember = await request(app)
+      .post(`/api/v1/projects/${project._id}/members`)
+      .set("Authorization", `Bearer ${admin1Token}`)
+      .send({ email: "admin1@example.com", role: "member" });
+    expect(demoteViaAddMember.status).toBe(400);
+    expect(
+      (
+        await ProjectMember.findOne({
+          project: project._id,
+          user: admin1._id,
+        })
+      ).role
+    ).toBe("admin");
+
+    // Assign tasks to member and admin1, then remove member -> member's task is unassigned
+    const memberTask = (
+      await request(app)
+        .post(`/api/v1/tasks/${project._id}`)
+        .set("Authorization", `Bearer ${admin1Token}`)
+        .send({ title: "Member Task", assignedTo: member._id.toString() })
+    ).body.data;
+    const adminTask = (
+      await request(app)
+        .post(`/api/v1/tasks/${project._id}`)
+        .set("Authorization", `Bearer ${admin1Token}`)
+        .send({ title: "Admin Task", assignedTo: admin1._id.toString() })
+    ).body.data;
+
+    const removeMemberRes = await request(app)
+      .delete(`/api/v1/projects/${project._id}/members/${member._id}`)
+      .set("Authorization", `Bearer ${admin1Token}`);
+    expect(removeMemberRes.status).toBe(200);
+
+    expect((await Task.findById(memberTask._id)).assignedTo).toBeUndefined();
+    expect((await Task.findById(adminTask._id)).assignedTo.toString()).toBe(
+      admin1._id.toString()
+    );
+
+    // With a second admin added, demoting admin1 succeeds, leaving admin2 as protected last admin
+    await request(app)
+      .post(`/api/v1/projects/${project._id}/members`)
+      .set("Authorization", `Bearer ${admin1Token}`)
+      .send({ email: "admin2@example.com", role: "admin" });
+
+    const demoteFirst = await request(app)
+      .put(`/api/v1/projects/${project._id}/members/${admin1._id}`)
+      .set("Authorization", `Bearer ${admin2Token}`)
+      .send({ newRole: "project_admin" });
+    expect(demoteFirst.status).toBe(200);
+
+    const demoteRemaining = await request(app)
+      .put(`/api/v1/projects/${project._id}/members/${admin2._id}`)
+      .set("Authorization", `Bearer ${admin2Token}`)
+      .send({ newRole: "member" });
+    expect(demoteRemaining.status).toBe(400);
+  });
+
+  it("supports page and limit pagination with metadata for getProjects, getTasks, and getNotes", async () => {
+    const user = await User.create({
+      email: "pager@example.com",
+      username: "pager",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+    const token = user.generateAccessToken();
+
+    const projects = [];
+    for (let i = 1; i <= 3; i++) {
+      const res = await request(app)
+        .post("/api/v1/projects/")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: `Paged Project ${i}` });
+      expect(res.status).toBe(201);
+      projects.push(res.body.data);
+    }
+
+    const mainProjectId = projects[0]._id;
+    for (let i = 1; i <= 3; i++) {
+      const tRes = await request(app)
+        .post(`/api/v1/tasks/${mainProjectId}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ title: `Paged Task ${i}` });
+      expect(tRes.status).toBe(201);
+
+      const nRes = await request(app)
+        .post(`/api/v1/notes/${mainProjectId}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ content: `Paged Note ${i}` });
+      expect(nRes.status).toBe(201);
+    }
+
+    const pPage1 = await request(app)
+      .get("/api/v1/projects/?page=1&limit=2")
+      .set("Authorization", `Bearer ${token}`);
+    expect(pPage1.status).toBe(200);
+    expect(pPage1.body.data).toHaveLength(2);
+    expect(pPage1.body.pagination).toEqual({
+      page: 1,
+      limit: 2,
+      total: 3,
+      totalPages: 2,
+      hasNextPage: true,
+      hasPrevPage: false,
+    });
+
+    const pPage2 = await request(app)
+      .get("/api/v1/projects/?page=2&limit=2")
+      .set("Authorization", `Bearer ${token}`);
+    expect(pPage2.status).toBe(200);
+    expect(pPage2.body.data).toHaveLength(1);
+    expect(pPage2.body.pagination).toEqual({
+      page: 2,
+      limit: 2,
+      total: 3,
+      totalPages: 2,
+      hasNextPage: false,
+      hasPrevPage: true,
+    });
+
+    const tPage1 = await request(app)
+      .get(`/api/v1/tasks/${mainProjectId}?page=1&limit=2`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(tPage1.status).toBe(200);
+    expect(tPage1.body.data).toHaveLength(2);
+    expect(tPage1.body.pagination).toMatchObject({
+      page: 1,
+      limit: 2,
+      total: 3,
+      totalPages: 2,
+      hasNextPage: true,
+      hasPrevPage: false,
+    });
+
+    const tPage2 = await request(app)
+      .get(`/api/v1/tasks/${mainProjectId}?page=2&limit=2`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(tPage2.status).toBe(200);
+    expect(tPage2.body.data).toHaveLength(1);
+    expect(tPage2.body.pagination.hasNextPage).toBe(false);
+    expect(tPage2.body.pagination.hasPrevPage).toBe(true);
+
+    const nPage1 = await request(app)
+      .get(`/api/v1/notes/${mainProjectId}?page=1&limit=2`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(nPage1.status).toBe(200);
+    expect(nPage1.body.data).toHaveLength(2);
+    expect(nPage1.body.pagination).toMatchObject({
+      page: 1,
+      limit: 2,
+      total: 3,
+      totalPages: 2,
+      hasNextPage: true,
+      hasPrevPage: false,
+    });
+
+    const nPage2 = await request(app)
+      .get(`/api/v1/notes/${mainProjectId}?page=2&limit=2`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(nPage2.status).toBe(200);
+    expect(nPage2.body.data).toHaveLength(1);
+    expect(nPage2.body.pagination.hasNextPage).toBe(false);
+    expect(nPage2.body.pagination.hasPrevPage).toBe(true);
+  });
+
+  it("revokes previously issued refresh tokens on changeCurrentPassword and resetForgotPassword (401)", async () => {
+    const user = await User.create({
+      email: "revoke@example.com",
+      username: "revokeuser",
+      password: "Password123",
+      isEmailVerified: true,
+    });
+
+    // 1. Login -> verify refreshToken is stored hashed (not plaintext) and changeCurrentPassword clears it
+    const login1 = await request(app).post("/api/v1/auth/login").send({
+      email: "revoke@example.com",
+      password: "Password123",
+    });
+    expect(login1.status).toBe(200);
+    const { accessToken: token1, refreshToken: refresh1 } = login1.body.data;
+
+    const dbBeforeChange = await User.findById(user._id);
+    expect(dbBeforeChange.refreshToken).toMatch(/^[a-f0-9]{64}$/);
+    expect(dbBeforeChange.refreshToken).not.toBe(refresh1);
+
+    const changeRes = await request(app)
+      .post("/api/v1/auth/change-password")
+      .set("Authorization", `Bearer ${token1}`)
+      .send({ oldPassword: "Password123", newPassword: "Password456" });
+    expect(changeRes.status).toBe(200);
+
+    const dbAfterChange = await User.findById(user._id);
+    expect(dbAfterChange.refreshToken).toBe("");
+
+    const reuseAfterChange = await request(app)
+      .post("/api/v1/auth/refresh-token")
+      .send({ refreshToken: refresh1 });
+    expect(reuseAfterChange.status).toBe(401);
+
+    // 2. Login with new password -> forgot-password -> reset-password clears refreshToken
+    const login2 = await request(app).post("/api/v1/auth/login").send({
+      email: "revoke@example.com",
+      password: "Password456",
+    });
+    expect(login2.status).toBe(200);
+    const { refreshToken: refresh2 } = login2.body.data;
+
+    const forgotRes = await request(app)
+      .post("/api/v1/auth/forgot-password")
+      .send({ email: "revoke@example.com" });
+    expect(forgotRes.status).toBe(200);
+    expect(smtp.messages).toHaveLength(1);
+
+    const resetMatch = smtp.messages[0].decoded.match(
+      /reset-password\/([a-f0-9]{40})/
+    );
+    expect(resetMatch).not.toBeNull();
+
+    const resetRes = await request(app)
+      .post(`/api/v1/auth/reset-password/${resetMatch[1]}`)
+      .send({ newPassword: "Password789" });
+    expect(resetRes.status).toBe(200);
+
+    const dbAfterReset = await User.findById(user._id);
+    expect(dbAfterReset.refreshToken).toBe("");
+
+    const reuseAfterReset = await request(app)
+      .post("/api/v1/auth/refresh-token")
+      .send({ refreshToken: refresh2 });
+    expect(reuseAfterReset.status).toBe(401);
+  });
 });

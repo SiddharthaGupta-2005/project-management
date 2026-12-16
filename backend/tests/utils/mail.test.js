@@ -113,4 +113,75 @@ describe("mail utility", () => {
       "SMTP connection refused"
     );
   });
+
+  it("prefers provider-agnostic SMTP_* env vars and sets secure on port 465 or SMTP_SECURE", async () => {
+    process.env.SMTP_HOST = "smtp.sendgrid.net";
+    process.env.SMTP_PORT = "465";
+    process.env.SMTP_USER = "apikey";
+    process.env.SMTP_PASS = "sg-secret";
+    process.env.MAILTRAP_SMTP_HOST = "sandbox.smtp.mailtrap.io";
+    delete process.env.SMTP_SECURE;
+    sendMailMock.mockResolvedValueOnce({ messageId: "m-3" });
+
+    await sendEmail({
+      email: "user@example.com",
+      subject: "Prod Mail",
+      mailgenContent: emailVerificationMailgenContent("user", "https://app.test/v"),
+    });
+
+    expect(createTransportMock).toHaveBeenCalledWith({
+      host: "smtp.sendgrid.net",
+      port: 465,
+      secure: true,
+      auth: {
+        user: "apikey",
+        pass: "sg-secret",
+      },
+    });
+
+    process.env.SMTP_SECURE = "false";
+    sendMailMock.mockResolvedValueOnce({ messageId: "m-4" });
+    await sendEmail({
+      email: "user@example.com",
+      subject: "Override Secure",
+      mailgenContent: emailVerificationMailgenContent("user", "https://app.test/v"),
+    });
+    expect(createTransportMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ secure: false })
+    );
+  });
+
+  it("logs and rethrows SMTP errors and missing host when NODE_ENV=production", async () => {
+    process.env.NODE_ENV = "production";
+    delete process.env.SMTP_HOST;
+    delete process.env.MAILTRAP_SMTP_HOST;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      sendEmail({
+        email: "user@example.com",
+        subject: "Verify",
+        mailgenContent: emailVerificationMailgenContent("user", "https://app.test/v"),
+      })
+    ).rejects.toThrow("SMTP host is not configured");
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Email service failed in production:",
+      "SMTP host is not configured"
+    );
+
+    process.env.SMTP_HOST = "smtp.prod.example";
+    sendMailMock.mockRejectedValueOnce(new Error("Auth failed 535"));
+
+    await expect(
+      sendEmail({
+        email: "user@example.com",
+        subject: "Verify",
+        mailgenContent: emailVerificationMailgenContent("user", "https://app.test/v"),
+      })
+    ).rejects.toThrow("Auth failed 535");
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Email service failed in production:",
+      "Auth failed 535"
+    );
+  });
 });

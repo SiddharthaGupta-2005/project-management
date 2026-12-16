@@ -3,12 +3,17 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockUseAuth } = vi.hoisted(() => ({
+const { mockUseAuth, mockFetchAttachmentBlob } = vi.hoisted(() => ({
   mockUseAuth: vi.fn(),
+  mockFetchAttachmentBlob: vi.fn(),
 }));
 
 vi.mock("../../src/context/AuthContext.jsx", () => ({
   useAuth: mockUseAuth,
+}));
+
+vi.mock("../../src/api/client.js", () => ({
+  fetchAttachmentBlob: mockFetchAttachmentBlob,
 }));
 
 import { TaskDetailDrawer } from "../../src/components/TaskDetailDrawer.jsx";
@@ -56,7 +61,8 @@ describe("TaskDetailDrawer", () => {
       updateSubTask: vi.fn().mockResolvedValue({ data: {} }),
       deleteSubTask: vi.fn().mockResolvedValue({ data: {} }),
     };
-    mockUseAuth.mockReturnValue({ api, notify: notifyMock });
+    mockUseAuth.mockReturnValue({ api, notify: notifyMock, isDemo: false });
+    mockFetchAttachmentBlob.mockReset();
   });
 
   it("closes drawer and notifies user if initial getTaskById fails", async () => {
@@ -209,5 +215,133 @@ describe("TaskDetailDrawer", () => {
 
     await user.click(container.querySelector(".drawer-backdrop"));
     expect(onCloseMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens blob: attachments directly via window.open without calling fetchAttachmentBlob", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => ({}));
+    api.getTaskById.mockResolvedValueOnce({
+      data: {
+        ...baseTask,
+        attachments: [
+          {
+            url: "blob:http://localhost:5173/temp-file",
+            mimetype: "text/plain",
+            size: 128,
+          },
+        ],
+      },
+    });
+
+    render(
+      <TaskDetailDrawer
+        projectId="p1"
+        taskId="t1"
+        role="admin"
+        members={members}
+        onClose={onCloseMock}
+        onChanged={onChangedMock}
+      />
+    );
+
+    const openBtn = await screen.findByRole("button", { name: /Open/i });
+    await user.click(openBtn);
+
+    expect(openSpy).toHaveBeenCalledWith(
+      "blob:http://localhost:5173/temp-file",
+      "_blank",
+      "noopener,noreferrer"
+    );
+    expect(mockFetchAttachmentBlob).not.toHaveBeenCalled();
+  });
+
+  it("shows demo preview toast for # placeholder attachments in demo mode", async () => {
+    const user = userEvent.setup();
+    mockUseAuth.mockReturnValue({ api, notify: notifyMock, isDemo: true });
+    api.getTaskById.mockResolvedValueOnce({
+      data: {
+        ...baseTask,
+        attachments: [
+          {
+            url: "#demo-auth-flow.pdf",
+            mimetype: "application/pdf",
+            size: 248320,
+          },
+        ],
+      },
+    });
+
+    render(
+      <TaskDetailDrawer
+        projectId="p1"
+        taskId="t1"
+        role="admin"
+        members={members}
+        onClose={onCloseMock}
+        onChanged={onChangedMock}
+      />
+    );
+
+    const openBtn = await screen.findByRole("button", { name: /Open/i });
+    await user.click(openBtn);
+
+    expect(mockFetchAttachmentBlob).not.toHaveBeenCalled();
+    expect(notifyMock).toHaveBeenCalledWith(
+      "Demo preview: #demo-auth-flow.pdf (no file uploaded in offline demo)",
+      "info"
+    );
+  });
+
+  it("fetches authenticated attachment blob for API URLs and notifies on error", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => ({}));
+    const revokeSpy = vi.fn();
+    URL.revokeObjectURL = revokeSpy;
+    mockFetchAttachmentBlob
+      .mockResolvedValueOnce(new Blob(["pdf"], { type: "application/pdf" }))
+      .mockRejectedValueOnce(new Error("Forbidden attachment"));
+
+    api.getTaskById.mockResolvedValueOnce({
+      data: {
+        ...baseTask,
+        attachments: [
+          {
+            url: "/api/v1/tasks/p1/attachments/17000-spec.pdf",
+            mimetype: "application/pdf",
+            size: 4096,
+          },
+        ],
+      },
+    });
+
+    render(
+      <TaskDetailDrawer
+        projectId="p1"
+        taskId="t1"
+        role="admin"
+        members={members}
+        onClose={onCloseMock}
+        onChanged={onChangedMock}
+      />
+    );
+
+    const openBtn = await screen.findByRole("button", { name: /Open/i });
+    await user.click(openBtn);
+
+    await waitFor(() =>
+      expect(mockFetchAttachmentBlob).toHaveBeenCalledWith(
+        "/api/v1/tasks/p1/attachments/17000-spec.pdf"
+      )
+    );
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.stringContaining("blob:"),
+      "_blank",
+      "noopener,noreferrer"
+    );
+
+    await user.click(openBtn);
+    await waitFor(() =>
+      expect(notifyMock).toHaveBeenCalledWith("Forbidden attachment", "error")
+    );
   });
 });

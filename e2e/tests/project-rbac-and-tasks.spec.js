@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const CONTROL_URL = "http://127.0.0.1:8101";
+const BACKEND_URL = "http://127.0.0.1:8100";
 
 async function registerUserThroughUi(page, { fullName, username, email, password }) {
   await page.goto("/");
@@ -11,6 +12,30 @@ async function registerUserThroughUi(page, { fullName, username, email, password
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+}
+
+async function verifyUserEmailViaHarness(page, email) {
+  const res = await fetch(`${CONTROL_URL}/emails`);
+  expect(res.ok).toBe(true);
+  const { messages } = await res.json();
+  const matching = [...messages]
+    .reverse()
+    .find(
+      (m) =>
+        (Array.isArray(m.to) && m.to.some((addr) => addr.includes(email))) ||
+        m.decoded?.includes(email)
+    );
+  expect(matching).toBeDefined();
+  const verifyMatch = matching.decoded.match(
+    /http:\/\/localhost:5174\/verify-email\/[a-f0-9]{40}/
+  );
+  expect(verifyMatch).not.toBeNull();
+
+  await page.goto(verifyMatch[0]);
+  await expect(
+    page.getByText("Your email is verified. You can sign in now.")
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Continue to sign in" }).click();
 }
 
 async function loginThroughUi(page, identifier, password) {
@@ -41,13 +66,14 @@ test.describe("E2E: Multi-User Project RBAC, Tasks, Attachments, Subtasks, and C
     adminPage.on("pageerror", (e) => pageErrors.push(e.message));
     memberPage.on("pageerror", (e) => pageErrors.push(e.message));
 
-    // Register member account first, then register and sign in as admin
+    // Register and verify member & admin accounts via SMTP harness before signing in
     await registerUserThroughUi(memberPage, {
       fullName: "Kabir Sen",
       username: "kabir",
       email: "kabir@example.com",
       password: "Password123",
     });
+    await verifyUserEmailViaHarness(memberPage, "kabir@example.com");
 
     await registerUserThroughUi(adminPage, {
       fullName: "Ananya Rao",
@@ -55,6 +81,7 @@ test.describe("E2E: Multi-User Project RBAC, Tasks, Attachments, Subtasks, and C
       email: "ananya@example.com",
       password: "Password123",
     });
+    await verifyUserEmailViaHarness(adminPage, "ananya@example.com");
     await loginThroughUi(adminPage, "ananya", "Password123");
 
     // 1. Admin creates project
@@ -98,18 +125,29 @@ test.describe("E2E: Multi-User Project RBAC, Tasks, Attachments, Subtasks, and C
 
     await expect(adminPage.getByText("Audit upload pipeline")).toBeVisible();
 
-    // 5. Open TaskDetailDrawer -> verify attachment downloads 200 OK, add subtask, and test unassign (assignedTo: "")
+    // 5. Open TaskDetailDrawer -> verify authenticated Open attachment flow (200 OK, 401 unauth, 404 /images/), add subtask, and test unassign
     await adminPage.getByText("Audit upload pipeline").click();
     const drawer = adminPage.locator(".drawer-panel");
     await expect(drawer.getByText("checklist.txt")).toBeVisible();
 
-    const attachmentHref = await drawer
-      .getByRole("link", { name: /Open/ })
-      .getAttribute("href");
-    expect(attachmentHref).toContain("/images/");
-    const fileResponse = await adminPage.request.get(attachmentHref);
-    expect(fileResponse.status()).toBe(200);
-    expect(await fileResponse.text()).toBe("E2E attachment payload");
+    const [attachmentResponse] = await Promise.all([
+      adminPage.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          /\/api\/v1\/tasks\/[^/]+\/attachments\/[^/]+$/.test(res.url())
+      ),
+      drawer.getByRole("button", { name: /Open/ }).click(),
+    ]);
+    expect(attachmentResponse.status()).toBe(200);
+    expect(await attachmentResponse.text()).toBe("E2E attachment payload");
+
+    const attachmentUrl = attachmentResponse.url();
+    const filename = decodeURIComponent(attachmentUrl.split("/attachments/").pop());
+    const unauthAttachmentRes = await fetch(attachmentUrl);
+    expect(unauthAttachmentRes.status).toBe(401);
+
+    const legacyStaticRes = await fetch(`${BACKEND_URL}/images/${filename}`);
+    expect(legacyStaticRes.status).toBe(404);
 
     await drawer.getByPlaceholder("Add a subtask...").fill("Check member toggle");
     await drawer.getByRole("button", { name: "Add" }).click();

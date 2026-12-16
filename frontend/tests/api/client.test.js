@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   apiRequest,
   clearStoredTokens,
+  fetchAttachmentBlob,
   getStoredTokens,
+  resolveApiUrl,
   setStoredTokens,
 } from "../../src/api/client.js";
 
@@ -14,6 +16,10 @@ function jsonResponse(status, data) {
 }
 
 describe("API client", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   describe("token storage helpers", () => {
     it("reads, stores, partially updates, and clears auth tokens", () => {
       expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
@@ -32,6 +38,28 @@ describe("API client", () => {
 
       clearStoredTokens();
       expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
+    });
+
+    it("does not persist or read localStorage tokens when VITE_AUTH_MODE=cookie", () => {
+      vi.stubEnv("VITE_AUTH_MODE", "cookie");
+      setStoredTokens({ accessToken: "acc-cookie", refreshToken: "ref-cookie" });
+
+      expect(localStorage.getItem("pc_access_token")).toBeNull();
+      expect(localStorage.getItem("pc_refresh_token")).toBeNull();
+      expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
+    });
+  });
+
+  describe("resolveApiUrl", () => {
+    it("normalizes /api/v1 paths, relative paths, and external URLs", () => {
+      expect(resolveApiUrl("/api/v1/tasks/p1/attachments/file.pdf")).toBe(
+        "/api/v1/tasks/p1/attachments/file.pdf"
+      );
+      expect(resolveApiUrl("/healthcheck/")).toBe("/api/v1/healthcheck/");
+      expect(resolveApiUrl("https://files.example.com/a.png")).toBe(
+        "https://files.example.com/a.png"
+      );
+      expect(resolveApiUrl("")).toBe("");
     });
   });
 
@@ -175,6 +203,80 @@ describe("API client", () => {
         status: 401,
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("fetchAttachmentBlob", () => {
+    it("fetches attachment with credentials and Bearer token and returns Blob", async () => {
+      setStoredTokens({ accessToken: "att-acc" });
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response("pdf-bytes", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        })
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await fetchAttachmentBlob(
+        "/api/v1/tasks/p1/attachments/doc.pdf"
+      );
+
+      expect(result.constructor.name).toBe("Blob");
+      expect(result.size).toBe(9);
+      expect(result.type).toBe("application/pdf");
+      expect(await result.text()).toBe("pdf-bytes");
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/tasks/p1/attachments/doc.pdf",
+        {
+          method: "GET",
+          credentials: "include",
+          headers: { Authorization: "Bearer att-acc" },
+        }
+      );
+    });
+
+    it("refreshes access token once on 401 and retries attachment fetch", async () => {
+      setStoredTokens({ accessToken: "old-acc", refreshToken: "ref-1" });
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Expired" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: { accessToken: "new-acc", refreshToken: "new-ref" },
+          })
+        )
+        .mockResolvedValueOnce(new Response("ok", { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const blob = await fetchAttachmentBlob(
+        "/api/v1/tasks/p1/attachments/doc.pdf"
+      );
+
+      expect(blob.constructor.name).toBe("Blob");
+      expect(blob.size).toBe(2);
+      expect(await blob.text()).toBe("ok");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe(
+        "Bearer new-acc"
+      );
+    });
+
+    it("throws parsed error message when attachment download fails", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(403, {
+            message: "You do not have permission to access this project's attachments",
+          })
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        fetchAttachmentBlob("/api/v1/tasks/p1/attachments/secret.pdf")
+      ).rejects.toMatchObject({
+        message: "You do not have permission to access this project's attachments",
+        status: 403,
+      });
     });
   });
 });

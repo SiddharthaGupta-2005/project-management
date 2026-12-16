@@ -1,6 +1,7 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.jsx";
 import { AuthProvider } from "../src/context/AuthContext.jsx";
 
@@ -12,6 +13,10 @@ function jsonResponse(status, data) {
 }
 
 describe("App root routing and auth gate", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+  });
+
   it("shows loading indicator while auth state is resolving", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
 
@@ -79,6 +84,59 @@ describe("App root routing and auth gate", () => {
 
     expect(
       await screen.findByText("Your email is verified. You can sign in now.")
+    ).toBeInTheDocument();
+  });
+
+  it("renders 404 fallback for unknown paths and navigates back home", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/nonexistent/page");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(401, { message: "Unauthorized" }))
+    );
+
+    render(
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "404 — Page not found" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("/nonexistent/page")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Go to home" }));
+
+    expect(window.location.pathname).toBe("/");
+    expect(
+      await screen.findByRole("heading", { name: "Sign in" })
+    ).toBeInTheDocument();
+  });
+
+  it("reacts to browser popstate navigation events", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(401, { message: "Unauthorized" }))
+    );
+
+    render(
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in" })
+    ).toBeInTheDocument();
+
+    act(() => {
+      window.history.pushState({}, "", "/missing-route");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "404 — Page not found" })
     ).toBeInTheDocument();
   });
 
