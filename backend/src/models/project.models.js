@@ -5,7 +5,6 @@ const projectSchema = new Schema(
     name: {
       type: String,
       required: true,
-      unique: true,
       trim: true,
     },
     description: {
@@ -20,5 +19,7 @@ const projectSchema = new Schema(
   },
   { timestamps: true }
 );
+
+projectSchema.index({ name: 1, createdBy: 1 }, { unique: true });
 
 export const Project = mongoose.model("Project", projectSchema);

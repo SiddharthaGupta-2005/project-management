@@ -1,17 +1,29 @@
+import fs from "fs";
+import path from "path";
 import mongoose from "mongoose";
 import { Project } from "../models/project.models.js";
+import { ProjectMember } from "../models/projectmember.models.js";
 import { Task } from "../models/task.models.js";
 import { SubTask } from "../models/subtask.models.js";
 import { ApiError } from "../utils/api-error.js";
-import { ApiResponse } from "../utils/api-response.js";
+import {
+  ApiResponse,
+  buildPagination,
+  parsePagination,
+} from "../utils/api-response.js";
 import { asyncHandler } from "../utils/async-handler.js";
 import { UserRolesEnum } from "../utils/constants.js";
+import {
+  cleanupRequestFilesSync,
+  deleteFilesFromDisk,
+  extractFilenameFromAttachmentUrl,
+  getUploadDir,
+} from "../utils/storage.js";
 
-const buildAttachmentsFromFiles = (req) => {
+const buildAttachmentsFromFiles = (req, projectId) => {
   const files = req.files || [];
-  const baseUrl = `${req.protocol}://${req.get("host")}`;
   return files.map((file) => ({
-    url: `${baseUrl}/images/${file.filename}`,
+    url: `/api/v1/tasks/${projectId}/attachments/${encodeURIComponent(file.filename)}`,
     mimetype: file.mimetype,
     size: file.size,
   }));
@@ -25,16 +37,31 @@ const getTasks = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Project not found");
   }
 
-  const tasks = await Task.find({
-    project: new mongoose.Types.ObjectId(projectId),
-  })
-    .populate("assignedTo", "avatar username fullName email")
-    .populate("assignedBy", "avatar username fullName email")
-    .sort({ createdAt: -1 });
+  const { page, limit, skip } = parsePagination(req.query);
+  const projectObjectId = new mongoose.Types.ObjectId(projectId);
+
+  const [total, tasks] = await Promise.all([
+    Task.countDocuments({ project: projectObjectId }),
+    Task.find({
+      project: projectObjectId,
+    })
+      .populate("assignedTo", "avatar username fullName email")
+      .populate("assignedBy", "avatar username fullName email")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit),
+  ]);
 
   return res
     .status(200)
-    .json(new ApiResponse(200, tasks, "Tasks fetched successfully"));
+    .json(
+      new ApiResponse(
+        200,
+        tasks,
+        "Tasks fetched successfully",
+        buildPagination(page, limit, total)
+      )
+    );
 });
 
 const createTask = asyncHandler(async (req, res) => {
@@ -43,22 +70,29 @@ const createTask = asyncHandler(async (req, res) => {
 
   const project = await Project.findById(projectId);
   if (!project) {
+    cleanupRequestFilesSync(req);
     throw new ApiError(404, "Project not found");
   }
 
-  const attachments = buildAttachmentsFromFiles(req);
+  const attachments = buildAttachmentsFromFiles(req, projectId);
 
-  const task = await Task.create({
-    title,
-    description,
-    project: new mongoose.Types.ObjectId(projectId),
-    assignedTo: assignedTo
-      ? new mongoose.Types.ObjectId(assignedTo)
-      : undefined,
-    assignedBy: new mongoose.Types.ObjectId(req.user._id),
-    status,
-    attachments,
-  });
+  let task;
+  try {
+    task = await Task.create({
+      title,
+      description,
+      project: new mongoose.Types.ObjectId(projectId),
+      assignedTo: assignedTo
+        ? new mongoose.Types.ObjectId(assignedTo)
+        : undefined,
+      assignedBy: new mongoose.Types.ObjectId(req.user._id),
+      status,
+      attachments,
+    });
+  } catch (error) {
+    cleanupRequestFilesSync(req);
+    throw error;
+  }
 
   return res
     .status(201)
@@ -172,6 +206,7 @@ const updateTask = asyncHandler(async (req, res) => {
   const { title, description, status, assignedTo } = req.body;
 
   if (!mongoose.Types.ObjectId.isValid(taskId)) {
+    cleanupRequestFilesSync(req);
     throw new ApiError(400, "Invalid task ID");
   }
 
@@ -181,10 +216,11 @@ const updateTask = asyncHandler(async (req, res) => {
   });
 
   if (!existingTask) {
+    cleanupRequestFilesSync(req);
     throw new ApiError(404, "Task not found");
   }
 
-  const newAttachments = buildAttachmentsFromFiles(req);
+  const newAttachments = buildAttachmentsFromFiles(req, projectId);
 
   if (title !== undefined) existingTask.title = title;
   if (description !== undefined) existingTask.description = description;
@@ -198,7 +234,12 @@ const updateTask = asyncHandler(async (req, res) => {
     existingTask.attachments.push(...newAttachments);
   }
 
-  await existingTask.save();
+  try {
+    await existingTask.save();
+  } catch (error) {
+    cleanupRequestFilesSync(req);
+    throw error;
+  }
 
   return res
     .status(200)
@@ -221,11 +262,88 @@ const deleteTask = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Task not found");
   }
 
-  await SubTask.deleteMany({ task: task._id });
+  await Promise.all([
+    SubTask.deleteMany({ task: task._id }),
+    deleteFilesFromDisk((task.attachments || []).map((att) => att.url)),
+  ]);
 
   return res
     .status(200)
     .json(new ApiResponse(200, task, "Task deleted successfully"));
+});
+
+const getTaskAttachment = asyncHandler(async (req, res) => {
+  const { projectId, filename } = req.params;
+
+  if (!projectId || !mongoose.Types.ObjectId.isValid(projectId)) {
+    throw new ApiError(400, "Invalid or missing project ID");
+  }
+
+  if (
+    !filename ||
+    !/^[a-zA-Z0-9._-]+$/.test(filename) ||
+    path.basename(filename) !== filename ||
+    filename.includes("..")
+  ) {
+    throw new ApiError(400, "Invalid attachment filename");
+  }
+
+  const project = await Project.findById(projectId);
+  if (!project) {
+    throw new ApiError(404, "Project not found");
+  }
+
+  const projectObjectId = new mongoose.Types.ObjectId(projectId);
+  const membership = await ProjectMember.findOne({
+    project: projectObjectId,
+    user: new mongoose.Types.ObjectId(req.user._id),
+  });
+
+  if (!membership) {
+    throw new ApiError(
+      403,
+      "You do not have permission to access this project's attachments"
+    );
+  }
+
+  const tasks = await Task.find({
+    project: projectObjectId,
+    "attachments.0": { $exists: true },
+  }).select("attachments");
+
+  let matchedAttachment = null;
+  for (const task of tasks) {
+    for (const att of task.attachments || []) {
+      if (extractFilenameFromAttachmentUrl(att.url) === filename) {
+        matchedAttachment = att;
+        break;
+      }
+    }
+    if (matchedAttachment) {
+      break;
+    }
+  }
+
+  if (!matchedAttachment) {
+    throw new ApiError(404, "Attachment not found");
+  }
+
+  const uploadDir = getUploadDir();
+  const filePath = path.resolve(uploadDir, filename);
+  if (!filePath.startsWith(uploadDir + path.sep) || !fs.existsSync(filePath)) {
+    throw new ApiError(404, "Attachment file not found");
+  }
+
+  const contentType = matchedAttachment.mimetype || "application/octet-stream";
+  const isInline =
+    contentType.startsWith("image/") || contentType === "application/pdf";
+  const disposition = isInline ? "inline" : "attachment";
+
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Content-Disposition", `${disposition}; filename="${filename}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+
+  return res.sendFile(filePath);
 });
 
 const createSubTask = asyncHandler(async (req, res) => {
@@ -319,6 +437,7 @@ export {
   getTaskById,
   updateTask,
   deleteTask,
+  getTaskAttachment,
   createSubTask,
   updateSubTask,
   deleteSubTask,

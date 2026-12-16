@@ -2,7 +2,11 @@ import mongoose from "mongoose";
 import { Project } from "../models/project.models.js";
 import { ProjectNote } from "../models/note.models.js";
 import { ApiError } from "../utils/api-error.js";
-import { ApiResponse } from "../utils/api-response.js";
+import {
+  ApiResponse,
+  buildPagination,
+  parsePagination,
+} from "../utils/api-response.js";
 import { asyncHandler } from "../utils/async-handler.js";
 
 const getNotes = asyncHandler(async (req, res) => {
@@ -13,15 +17,30 @@ const getNotes = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Project not found");
   }
 
-  const notes = await ProjectNote.find({
-    project: new mongoose.Types.ObjectId(projectId),
-  })
-    .populate("createdBy", "username fullName avatar")
-    .sort({ createdAt: -1 });
+  const { page, limit, skip } = parsePagination(req.query);
+  const projectObjectId = new mongoose.Types.ObjectId(projectId);
+
+  const [total, notes] = await Promise.all([
+    ProjectNote.countDocuments({ project: projectObjectId }),
+    ProjectNote.find({
+      project: projectObjectId,
+    })
+      .populate("createdBy", "username fullName avatar")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit),
+  ]);
 
   return res
     .status(200)
-    .json(new ApiResponse(200, notes, "Notes fetched successfully"));
+    .json(
+      new ApiResponse(
+        200,
+        notes,
+        "Notes fetched successfully",
+        buildPagination(page, limit, total)
+      )
+    );
 });
 
 const getNoteById = asyncHandler(async (req, res) => {

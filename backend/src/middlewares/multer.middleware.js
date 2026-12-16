@@ -1,12 +1,7 @@
 import multer from "multer";
 import path from "path";
-import fs from "fs";
 import { ApiError } from "../utils/api-error.js";
-
-const uploadDir = path.resolve("public", "images");
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
+import { getUploadDir } from "../utils/storage.js";
 
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
@@ -23,12 +18,13 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-    cb(null, uploadDir);
+    cb(null, getUploadDir());
   },
   filename: function (req, file, cb) {
-    const ext = path.extname(file.originalname);
+    const rawExt = path.extname(file.originalname);
+    const ext = rawExt ? rawExt.replace(/[^a-zA-Z0-9.]/g, "_") : "";
     const baseName = path
-      .basename(file.originalname, ext)
+      .basename(file.originalname, rawExt)
       .replace(/[^a-zA-Z0-9_-]/g, "_");
     cb(null, `${Date.now()}-${baseName}${ext}`);
   },

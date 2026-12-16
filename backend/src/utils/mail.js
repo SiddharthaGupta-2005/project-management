@@ -13,14 +13,38 @@ const sendEmail = async (options) => {
   const emailTextual = mailGenerator.generatePlaintext(options.mailgenContent);
   const emailHtml = mailGenerator.generate(options.mailgenContent);
 
-  const transporter = nodemailer.createTransport({
-    host: process.env.MAILTRAP_SMTP_HOST,
-    port: Number(process.env.MAILTRAP_SMTP_PORT) || 2525,
+  const host = process.env.SMTP_HOST || process.env.MAILTRAP_SMTP_HOST;
+  const port =
+    Number(process.env.SMTP_PORT || process.env.MAILTRAP_SMTP_PORT) || 2525;
+  const user = process.env.SMTP_USER || process.env.MAILTRAP_SMTP_USER;
+  const pass = process.env.SMTP_PASS || process.env.MAILTRAP_SMTP_PASS;
+  const isProduction = process.env.NODE_ENV === "production";
+
+  if (!host && isProduction) {
+    const missingHostError = new Error("SMTP host is not configured");
+    console.error(
+      "Email service failed in production:",
+      missingHostError.message
+    );
+    throw missingHostError;
+  }
+
+  const transportConfig = {
+    host,
+    port,
     auth: {
-      user: process.env.MAILTRAP_SMTP_USER,
-      pass: process.env.MAILTRAP_SMTP_PASS,
+      user,
+      pass,
     },
-  });
+  };
+
+  if (process.env.SMTP_SECURE !== undefined) {
+    transportConfig.secure = process.env.SMTP_SECURE === "true";
+  } else if (port === 465) {
+    transportConfig.secure = true;
+  }
+
+  const transporter = nodemailer.createTransport(transportConfig);
 
   const mail = {
     from: process.env.MAIL_FROM || "no-reply@projectcamp.local",
@@ -33,6 +57,10 @@ const sendEmail = async (options) => {
   try {
     await transporter.sendMail(mail);
   } catch (error) {
+    if (isProduction) {
+      console.error("Email service failed in production:", error.message);
+      throw error;
+    }
     console.error(
       "Email service failed silently. Verify your SMTP credentials in .env:",
       error.message

@@ -5,6 +5,7 @@ import {
   getTaskById,
   updateTask,
   deleteTask,
+  getTaskAttachment,
   createSubTask,
   updateSubTask,
   deleteSubTask,
@@ -40,6 +41,10 @@ router
     validate,
     createTask
   );
+
+router
+  .route("/:projectId/attachments/:filename")
+  .get(getTaskAttachment);
 
 router
   .route("/:projectId/t/:taskId")

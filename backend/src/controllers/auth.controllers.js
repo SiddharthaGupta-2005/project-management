@@ -10,13 +10,39 @@ import {
   sendEmail,
 } from "../utils/mail.js";
 
+const ALLOWED_SAME_SITE = new Set(["lax", "strict", "none"]);
+
+const hashToken = (token) =>
+  crypto.createHash("sha256").update(token).digest("hex");
+
+const isValidRefreshTokenHash = (incomingToken, storedHash) => {
+  if (
+    typeof incomingToken !== "string" ||
+    !incomingToken ||
+    typeof storedHash !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(storedHash)
+  ) {
+    return false;
+  }
+
+  const incomingHash = hashToken(incomingToken);
+  const incomingBuf = Buffer.from(incomingHash, "hex");
+  const storedBuf = Buffer.from(storedHash, "hex");
+
+  if (incomingBuf.length !== storedBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(incomingBuf, storedBuf);
+};
+
 const generateAccessAndRefreshTokens = async (userId) => {
   try {
     const user = await User.findById(userId);
     const accessToken = user.generateAccessToken();
     const refreshToken = user.generateRefreshToken();
 
-    user.refreshToken = refreshToken;
+    user.refreshToken = hashToken(refreshToken);
     await user.save({ validateBeforeSave: false });
 
     return { accessToken, refreshToken };
@@ -28,11 +54,31 @@ const generateAccessAndRefreshTokens = async (userId) => {
   }
 };
 
-const getCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
-});
+const getCookieOptions = () => {
+  const rawSameSite = (process.env.COOKIE_SAME_SITE || "lax")
+    .trim()
+    .toLowerCase();
+  const sameSite = ALLOWED_SAME_SITE.has(rawSameSite) ? rawSameSite : "lax";
+  const secure =
+    sameSite === "none"
+      ? true
+      : process.env.COOKIE_SECURE !== undefined
+        ? process.env.COOKIE_SECURE === "true"
+        : process.env.NODE_ENV === "production";
+
+  const options = {
+    httpOnly: true,
+    secure,
+    sameSite,
+  };
+
+  const domain = process.env.COOKIE_DOMAIN?.trim();
+  if (domain) {
+    options.domain = domain;
+  }
+
+  return options;
+};
 
 const registerUser = asyncHandler(async (req, res) => {
   const { email, username, password, fullName } = req.body;
@@ -95,13 +141,28 @@ const registerUser = asyncHandler(async (req, res) => {
 const loginUser = asyncHandler(async (req, res) => {
   const { email, username, password } = req.body;
 
-  if (!username && !email) {
+  if (
+    (email !== undefined && typeof email !== "string") ||
+    (username !== undefined && typeof username !== "string") ||
+    typeof password !== "string" ||
+    !password
+  ) {
+    throw new ApiError(
+      400,
+      "Email, username, and password must be valid strings"
+    );
+  }
+
+  const normalizedEmail = email?.trim().toLowerCase();
+  const normalizedUsername = username?.trim().toLowerCase();
+
+  if (!normalizedUsername && !normalizedEmail) {
     throw new ApiError(400, "Username or email is required");
   }
 
   const query = [];
-  if (username) query.push({ username: username.toLowerCase() });
-  if (email) query.push({ email: email.toLowerCase() });
+  if (normalizedUsername) query.push({ username: normalizedUsername });
+  if (normalizedEmail) query.push({ email: normalizedEmail });
 
   const user = await User.findOne({ $or: query });
 
@@ -112,6 +173,13 @@ const loginUser = asyncHandler(async (req, res) => {
   const isPasswordValid = await user.isPasswordCorrect(password);
   if (!isPasswordValid) {
     throw new ApiError(401, "Invalid user credentials");
+  }
+
+  if (!user.isEmailVerified) {
+    throw new ApiError(
+      403,
+      "Please verify your email address before signing in. You can request a new verification email via /api/v1/auth/resend-email-verification."
+    );
   }
 
   const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(
@@ -203,7 +271,17 @@ const verifyEmail = asyncHandler(async (req, res) => {
 });
 
 const resendEmailVerification = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
+  let user = null;
+
+  if (req.user?._id) {
+    user = await User.findById(req.user._id);
+  } else if (typeof req.body?.email === "string" && req.body.email.trim()) {
+    user = await User.findOne({
+      email: req.body.email.trim().toLowerCase(),
+    });
+  } else {
+    throw new ApiError(401, "Unauthorized request");
+  }
 
   if (!user) {
     throw new ApiError(404, "User does not exist");
@@ -244,7 +322,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
   const incomingRefreshToken =
     req.cookies?.refreshToken || req.body?.refreshToken;
 
-  if (!incomingRefreshToken) {
+  if (!incomingRefreshToken || typeof incomingRefreshToken !== "string") {
     throw new ApiError(401, "Unauthorized request: refresh token missing");
   }
 
@@ -259,7 +337,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
       throw new ApiError(401, "Invalid refresh token");
     }
 
-    if (incomingRefreshToken !== user.refreshToken) {
+    if (!isValidRefreshTokenHash(incomingRefreshToken, user.refreshToken)) {
       throw new ApiError(401, "Refresh token is expired or used");
     }
 
@@ -347,6 +425,7 @@ const resetForgotPassword = asyncHandler(async (req, res) => {
   user.forgotPasswordToken = undefined;
   user.forgotPasswordExpiry = undefined;
   user.password = newPassword;
+  user.refreshToken = "";
   await user.save({ validateBeforeSave: false });
 
   return res
@@ -365,6 +444,7 @@ const changeCurrentPassword = asyncHandler(async (req, res) => {
   }
 
   user.password = newPassword;
+  user.refreshToken = "";
   await user.save({ validateBeforeSave: false });
 
   return res

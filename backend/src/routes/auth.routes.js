@@ -11,7 +11,10 @@ import {
   resetForgotPassword,
   changeCurrentPassword,
 } from "../controllers/auth.controllers.js";
-import { verifyJWT } from "../middlewares/auth.middleware.js";
+import {
+  optionalVerifyJWT,
+  verifyJWT,
+} from "../middlewares/auth.middleware.js";
 import { validate } from "../middlewares/validator.middleware.js";
 import {
   userRegisterValidator,
@@ -48,6 +51,6 @@ router
   );
 router
   .route("/resend-email-verification")
-  .post(verifyJWT, resendEmailVerification);
+  .post(optionalVerifyJWT, resendEmailVerification);
 
 export default router;
