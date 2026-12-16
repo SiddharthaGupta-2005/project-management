@@ -1,0 +1,13 @@
+{
+  "name": "project-camp-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-app Playwright E2E tests for Project Camp",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0"
+  }
+}
