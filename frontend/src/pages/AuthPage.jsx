@@ -29,7 +29,17 @@ export function AuthPage({ initialMode = "login", routeToken = "" }) {
     }
   }, [mode, routeToken]);
 
+  const clearTokenRoute = () => {
+    if (
+      window.location.pathname.startsWith("/verify-email") ||
+      window.location.pathname.startsWith("/reset-password")
+    ) {
+      window.history.replaceState({}, "", "/");
+    }
+  };
+
   const switchMode = (next) => {
+    clearTokenRoute();
     setMode(next);
     setError("");
     setNotice("");
@@ -67,6 +77,7 @@ export function AuthPage({ initialMode = "login", routeToken = "" }) {
         await createApi(false).resetPassword(routeToken, {
           newPassword: password,
         });
+        clearTokenRoute();
         setNotice("Password reset complete. Sign in with your new password.");
         setMode("login");
       }
