@@ -2,8 +2,15 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { createApi } from "../api/endpoints.js";
 
+export function isDemoEnabled(env = import.meta.env) {
+  if (env.VITE_ENABLE_DEMO === "true") return true;
+  if (env.VITE_ENABLE_DEMO === "false") return false;
+  return !env.PROD;
+}
+
 export function AuthPage({ initialMode = "login", routeToken = "" }) {
   const { login, register, enterDemoMode } = useAuth();
+  const demoEnabled = isDemoEnabled();
   const [mode, setMode] = useState(initialMode);
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
@@ -262,16 +269,20 @@ export function AuthPage({ initialMode = "login", routeToken = "" }) {
             </button>
           )}
 
-          <div className="auth-divider">or</div>
+          {demoEnabled && (
+            <>
+              <div className="auth-divider">or</div>
 
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ width: "100%" }}
-            onClick={enterDemoMode}
-          >
-            Try the demo workspace
-          </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ width: "100%" }}
+                onClick={enterDemoMode}
+              >
+                Try the demo workspace
+              </button>
+            </>
+          )}
 
           <div className="auth-footer-links">
             {mode === "login" ? (

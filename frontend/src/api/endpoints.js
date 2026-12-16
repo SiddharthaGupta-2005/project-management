@@ -20,8 +20,11 @@ export function createApi(isDemo = false) {
       apiRequest("/auth/forgot-password", { method: "POST", body }),
     resetPassword: (token, body) =>
       apiRequest(`/auth/reset-password/${token}`, { method: "POST", body }),
-    resendVerification: () =>
-      apiRequest("/auth/resend-email-verification", { method: "POST" }),
+    resendVerification: (body) =>
+      apiRequest("/auth/resend-email-verification", {
+        method: "POST",
+        ...(body ? { body } : {}),
+      }),
 
     // Projects
     getProjects: () => apiRequest("/projects/"),

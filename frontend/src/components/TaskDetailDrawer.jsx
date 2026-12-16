@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext.jsx";
+import { fetchAttachmentBlob } from "../api/client.js";
 import {
   canManageSubtaskStructure,
   canManageTasks,
@@ -26,9 +27,10 @@ export function TaskDetailDrawer({
   onClose,
   onChanged,
 }) {
-  const { api, notify } = useAuth();
+  const { api, notify, isDemo } = useAuth();
   const [task, setTask] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [openingUrl, setOpeningUrl] = useState("");
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -142,6 +144,49 @@ export function TaskDetailDrawer({
       notify("Subtask removed");
     } catch (err) {
       notify(err.message, "error");
+    }
+  };
+
+  const handleOpenAttachment = async (file) => {
+    const url = file?.url || "";
+    if (!url) return;
+
+    if (url.startsWith("blob:")) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    if (
+      url.startsWith("#") ||
+      (isDemo && !url.startsWith("/api/") && !url.startsWith("http"))
+    ) {
+      notify(
+        `Demo preview: ${getFileNameFromUrl(url)} (no file uploaded in offline demo)`,
+        "info"
+      );
+      return;
+    }
+
+    setOpeningUrl(url);
+    try {
+      const blob = await fetchAttachmentBlob(url);
+      const objectUrl = URL.createObjectURL(blob);
+      const popup = window.open(objectUrl, "_blank", "noopener,noreferrer");
+      if (!popup) {
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = getFileNameFromUrl(url);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+      setTimeout(() => {
+        URL.revokeObjectURL?.(objectUrl);
+      }, 60_000);
+    } catch (err) {
+      notify(err.message || "Unable to open attachment", "error");
+    } finally {
+      setOpeningUrl((prev) => (prev === url ? "" : prev));
     }
   };
 
@@ -431,14 +476,14 @@ export function TaskDetailDrawer({
                             {file.mimetype} · {formatFileSize(file.size)}
                           </div>
                         </div>
-                        <a
-                          href={file.url}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
                           className="btn btn-secondary btn-sm"
+                          onClick={() => handleOpenAttachment(file)}
+                          disabled={openingUrl === file.url}
                         >
                           Open <ExternalIcon />
-                        </a>
+                        </button>
                       </div>
                     ))
                   )}

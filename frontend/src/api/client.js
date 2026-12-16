@@ -1,10 +1,30 @@
-const API_BASE =
-  import.meta.env.VITE_API_BASE_URL || "/api/v1";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "/api/v1").replace(
+  /\/+$/,
+  ""
+);
 
 const TOKEN_STORAGE_KEY = "pc_access_token";
 const REFRESH_STORAGE_KEY = "pc_refresh_token";
 
+function getAuthMode() {
+  return (import.meta.env.VITE_AUTH_MODE || "hybrid").toLowerCase();
+}
+
+export function resolveApiUrl(url = "") {
+  if (!url) return "";
+  if (url.startsWith("/api/v1/")) {
+    return `${API_BASE}${url.slice("/api/v1".length)}`;
+  }
+  if (url.startsWith("/")) {
+    return `${API_BASE}${url}`;
+  }
+  return url;
+}
+
 export function getStoredTokens() {
+  if (getAuthMode() === "cookie") {
+    return { accessToken: "", refreshToken: "" };
+  }
   return {
     accessToken: localStorage.getItem(TOKEN_STORAGE_KEY) || "",
     refreshToken: localStorage.getItem(REFRESH_STORAGE_KEY) || "",
@@ -12,6 +32,7 @@ export function getStoredTokens() {
 }
 
 export function setStoredTokens({ accessToken, refreshToken }) {
+  if (getAuthMode() === "cookie") return;
   if (accessToken) localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
   if (refreshToken) localStorage.setItem(REFRESH_STORAGE_KEY, refreshToken);
 }
@@ -53,6 +74,26 @@ async function attemptTokenRefresh() {
     });
 
   return refreshPromise;
+}
+
+async function parseErrorResponse(response) {
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  const fieldError =
+    Array.isArray(data?.errors) && data.errors.length > 0
+      ? Object.values(data.errors[0])[0]
+      : null;
+  const message =
+    fieldError || data?.message || `Request failed (${response.status})`;
+  const error = new Error(message);
+  error.status = response.status;
+  error.errors = data?.errors || [];
+  return error;
 }
 
 export async function apiRequest(
@@ -104,4 +145,34 @@ export async function apiRequest(
   }
 
   return data;
+}
+
+export async function fetchAttachmentBlob(
+  attachmentUrl,
+  { retryOnAuth = true } = {}
+) {
+  const { accessToken } = getStoredTokens();
+  const headers = {};
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  const response = await fetch(resolveApiUrl(attachmentUrl), {
+    method: "GET",
+    credentials: "include",
+    headers,
+  });
+
+  if (response.status === 401 && retryOnAuth) {
+    const refreshed = await attemptTokenRefresh();
+    if (refreshed) {
+      return fetchAttachmentBlob(attachmentUrl, { retryOnAuth: false });
+    }
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return response.blob();
 }

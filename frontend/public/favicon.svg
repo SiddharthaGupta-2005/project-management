@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Project Camp">
+  <rect width="32" height="32" rx="8" fill="#5b45c2" />
+  <path
+    fill="#ffffff"
+    fill-rule="evenodd"
+    d="M10 7.5h6.75a5.5 5.5 0 0 1 0 11H13.5v6H10v-17Zm3.5 3.25v4.5h3.15a2.25 2.25 0 0 0 0-4.5H13.5Z"
+  />
+</svg>
