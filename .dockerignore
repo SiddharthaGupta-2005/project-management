@@ -1,0 +1,48 @@
+# Dependencies
+node_modules
+**/node_modules
+
+# Version control
+.git
+.gitignore
+
+# Environment files (keep .env.example templates)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Build, coverage, and test outputs
+dist
+**/dist
+dist-ssr
+**/dist-ssr
+build
+coverage
+**/coverage
+playwright-report
+test-results
+blob-report
+
+# Logs
+*.log
+**/*.log
+logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Uploaded runtime attachments (preserve .gitkeep)
+backend/public/images/*
+!backend/public/images/.gitkeep
+public/images/*
+!public/images/.gitkeep
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode
+.idea

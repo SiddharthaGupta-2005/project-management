@@ -1,0 +1,24 @@
+# Dependencies
+node_modules
+
+# Environment files (keep .env.example template)
+.env
+.env.*
+!.env.example
+
+# Build, test & coverage artifacts
+dist
+dist-ssr
+coverage
+tests
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
