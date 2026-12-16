@@ -1,0 +1,180 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  apiRequest,
+  clearStoredTokens,
+  getStoredTokens,
+  setStoredTokens,
+} from "../../src/api/client.js";
+
+function jsonResponse(status, data) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("API client", () => {
+  describe("token storage helpers", () => {
+    it("reads, stores, partially updates, and clears auth tokens", () => {
+      expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
+
+      setStoredTokens({ accessToken: "acc-1", refreshToken: "ref-1" });
+      expect(getStoredTokens()).toEqual({
+        accessToken: "acc-1",
+        refreshToken: "ref-1",
+      });
+
+      setStoredTokens({ accessToken: "acc-2" });
+      expect(getStoredTokens()).toEqual({
+        accessToken: "acc-2",
+        refreshToken: "ref-1",
+      });
+
+      clearStoredTokens();
+      expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
+    });
+  });
+
+  describe("apiRequest", () => {
+    it("sends JSON body, Content-Type, credentials, and Bearer token when stored", async () => {
+      setStoredTokens({ accessToken: "tok-123" });
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(200, { data: { ok: true } }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await apiRequest("/projects/", {
+        method: "POST",
+        body: { name: "Alpha" },
+      });
+
+      expect(res).toEqual({ data: { ok: true } });
+      expect(fetchMock).toHaveBeenCalledWith("/api/v1/projects/", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer tok-123",
+        },
+        body: JSON.stringify({ name: "Alpha" }),
+      });
+    });
+
+    it("omits JSON Content-Type header when sending FormData", async () => {
+      const fd = new FormData();
+      fd.append("title", "Upload task");
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(201, { data: { _id: "t1" } }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await apiRequest("/tasks/p1", {
+        method: "POST",
+        body: fd,
+        isFormData: true,
+      });
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect(init.headers["Content-Type"]).toBeUndefined();
+      expect(init.body).toBe(fd);
+    });
+
+    it("extracts first field validation error or falls back to message and HTTP status", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(422, {
+            message: "Received data is not valid",
+            errors: [{ email: "Email is invalid" }],
+          })
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(404, { message: "Project not found" })
+        )
+        .mockResolvedValueOnce(new Response("Bad Gateway", { status: 502 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(apiRequest("/auth/register")).rejects.toMatchObject({
+        message: "Email is invalid",
+        status: 422,
+        errors: [{ email: "Email is invalid" }],
+      });
+
+      await expect(apiRequest("/projects/123")).rejects.toMatchObject({
+        message: "Project not found",
+        status: 404,
+      });
+
+      await expect(apiRequest("/healthcheck/")).rejects.toMatchObject({
+        message: "Request failed (502)",
+        status: 502,
+      });
+    });
+
+    it("refreshes access token once on 401 and retries original request with new token", async () => {
+      setStoredTokens({ accessToken: "expired-acc", refreshToken: "ref-1" });
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Expired" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: { accessToken: "fresh-acc", refreshToken: "fresh-ref" },
+          })
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, { data: { username: "ananya" } })
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await apiRequest("/auth/current-user");
+
+      expect(res).toEqual({ data: { username: "ananya" } });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/auth/refresh-token");
+      expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe(
+        "Bearer fresh-acc"
+      );
+      expect(getStoredTokens()).toEqual({
+        accessToken: "fresh-acc",
+        refreshToken: "fresh-ref",
+      });
+    });
+
+    it("deduplicates concurrent refresh calls and clears tokens when refresh fails", async () => {
+      setStoredTokens({ accessToken: "old-acc", refreshToken: "old-ref" });
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Expired" }))
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Expired" }))
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Refresh invalid" }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const [r1, r2] = await Promise.allSettled([
+        apiRequest("/projects/"),
+        apiRequest("/auth/current-user"),
+      ]);
+
+      expect(r1.status).toBe("rejected");
+      expect(r2.status).toBe("rejected");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
+    });
+
+    it("does not attempt token refresh on /auth/login 401 responses", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(401, { message: "Invalid user credentials" })
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        apiRequest("/auth/login", { method: "POST", body: {} })
+      ).rejects.toMatchObject({
+        message: "Invalid user credentials",
+        status: 401,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+});
