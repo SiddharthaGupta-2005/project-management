@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Environment variables (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Certificates & private keys
+*.pem
+*.key
+*.crt
+*.p12
+
+# Coverage
+coverage/
+
+# Uploaded files (keep directory tracked via .gitkeep)
+public/images/*
+!public/images/.gitkeep
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
