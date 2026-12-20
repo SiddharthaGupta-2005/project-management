@@ -23,6 +23,7 @@ const projectMemberSchema = new Schema(
 );
 
 projectMemberSchema.index({ user: 1, project: 1 }, { unique: true });
+projectMemberSchema.index({ project: 1, createdAt: 1 });
 
 export const ProjectMember = mongoose.model(
   "ProjectMember",

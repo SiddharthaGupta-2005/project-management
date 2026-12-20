@@ -111,7 +111,7 @@ describe("TasksView", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows empty project state and hides create button for member role", () => {
+  it("shows empty project state and allows member role to create issues", () => {
     render(
       <TasksView
         projectId="p1"
@@ -129,11 +129,47 @@ describe("TasksView", () => {
       )
     ).toBeInTheDocument();
     expect(
+      screen.getByRole("button", { name: /New task/ })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Create task/ })
+    ).toBeInTheDocument();
+  });
+
+  it("hides create button for unknown role and supports optimistic move with revert on error", async () => {
+    const user = userEvent.setup();
+    api.reorderTask = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Move failed"));
+
+    const { rerender } = render(
+      <TasksView
+        projectId="p1"
+        role="unknown"
+        tasks={[]}
+        members={sampleMembers}
+        onRefresh={onRefreshMock}
+      />
+    );
+    expect(
       screen.queryByRole("button", { name: /New task/ })
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Create task/ })
-    ).not.toBeInTheDocument();
+
+    rerender(
+      <TasksView
+        projectId="p1"
+        role="member"
+        tasks={sampleTasks}
+        members={sampleMembers}
+        onRefresh={onRefreshMock}
+      />
+    );
+
+    const moveSelect = screen.getAllByLabelText(/Move .* status/i)[0];
+    await user.selectOptions(moveSelect, "done");
+    await waitFor(() =>
+      expect(notifyMock).toHaveBeenCalledWith("Move failed", "error")
+    );
   });
 
   it("creates a task with FormData including attachments and handles API errors", async () => {

@@ -6,12 +6,14 @@ vi.mock("../../src/models/user.models.js", () => ({
 }));
 vi.mock("../../src/models/project.models.js", () => ({
   Project: {
+    find: vi.fn(),
     findById: vi.fn(),
     findOne: vi.fn(),
     create: vi.fn(),
     findByIdAndUpdate: vi.fn(),
     findByIdAndDelete: vi.fn(),
   },
+  deriveProjectKeyBase: vi.fn(() => "PRJ"),
 }));
 vi.mock("../../src/models/projectmember.models.js", () => ({
   ProjectMember: {
@@ -33,6 +35,37 @@ vi.mock("../../src/models/subtask.models.js", () => ({
 vi.mock("../../src/models/note.models.js", () => ({
   ProjectNote: { deleteMany: vi.fn() },
 }));
+vi.mock("../../src/models/issue-comment.models.js", () => ({
+  IssueComment: { deleteMany: vi.fn() },
+}));
+vi.mock("../../src/models/issue-activity.models.js", () => ({
+  IssueActivity: { deleteMany: vi.fn(), countDocuments: vi.fn(), find: vi.fn() },
+}));
+vi.mock("../../src/models/issue-link.models.js", () => ({
+  IssueLink: { deleteMany: vi.fn() },
+}));
+vi.mock("../../src/models/sprint.models.js", () => ({
+  Sprint: { deleteMany: vi.fn().mockResolvedValue({}) },
+}));
+vi.mock("../../src/models/worklog.models.js", () => ({
+  Worklog: { deleteMany: vi.fn().mockResolvedValue({}) },
+}));
+vi.mock("../../src/models/component.models.js", () => ({
+  Component: { deleteMany: vi.fn().mockResolvedValue({}) },
+}));
+vi.mock("../../src/models/version.models.js", () => ({
+  Version: { deleteMany: vi.fn().mockResolvedValue({}) },
+}));
+vi.mock("../../src/models/saved-filter.models.js", () => ({
+  SavedFilter: { deleteMany: vi.fn().mockResolvedValue({}) },
+}));
+vi.mock("../../src/models/notification.models.js", () => ({
+  Notification: { deleteMany: vi.fn().mockResolvedValue({}) },
+  NotificationTypeEnum: {},
+}));
+vi.mock("../../src/utils/jira-backfill.js", () => ({
+  generateUniqueProjectKey: vi.fn().mockResolvedValue("ALPH"),
+}));
 vi.mock("../../src/utils/storage.js", () => ({
   deleteFilesFromDisk: vi.fn().mockResolvedValue(undefined),
 }));
@@ -43,6 +76,9 @@ import { ProjectMember } from "../../src/models/projectmember.models.js";
 import { Task } from "../../src/models/task.models.js";
 import { SubTask } from "../../src/models/subtask.models.js";
 import { ProjectNote } from "../../src/models/note.models.js";
+import { IssueComment } from "../../src/models/issue-comment.models.js";
+import { IssueActivity } from "../../src/models/issue-activity.models.js";
+import { IssueLink } from "../../src/models/issue-link.models.js";
 import { deleteFilesFromDisk } from "../../src/utils/storage.js";
 import {
   addMemberToProject,
@@ -67,26 +103,28 @@ function createMockRes() {
 }
 
 describe("project controllers", () => {
-  it("getProjects aggregates paginated projects for authenticated user", async () => {
+  it("getProjects aggregates paginated projects for authenticated user using $facet", async () => {
     const userId = oid();
     const list = [{ project: { _id: oid(), name: "Alpha", members: 2 }, role: "admin" }];
-    ProjectMember.countDocuments.mockResolvedValueOnce(7);
-    ProjectMember.aggregate.mockResolvedValueOnce(list);
+    ProjectMember.aggregate.mockResolvedValueOnce([
+      { projects: list, meta: [{ total: 7 }] },
+    ]);
     const res = createMockRes();
 
     getProjects({ user: { _id: userId }, query: { page: "2", limit: "3" } }, res, vi.fn());
     await flushAsync();
 
-    expect(ProjectMember.countDocuments).toHaveBeenCalledWith({
-      user: new mongoose.Types.ObjectId(userId),
-    });
     expect(ProjectMember.aggregate).toHaveBeenCalledTimes(1);
     const pipeline = ProjectMember.aggregate.mock.calls[0][0];
     expect(pipeline).toEqual(
       expect.arrayContaining([
-        { $sort: { "project.createdAt": -1 } },
-        { $skip: 3 },
-        { $limit: 3 },
+        { $sort: { "project.createdAt": -1, "project._id": -1 } },
+        {
+          $facet: {
+            projects: [{ $skip: 3 }, { $limit: 3 }],
+            meta: [{ $count: "total" }],
+          },
+        },
       ])
     );
     expect(res.status).toHaveBeenCalledWith(200);
@@ -101,11 +139,33 @@ describe("project controllers", () => {
     });
   });
 
+  it("createProject rolls back the created project if ProjectMember.create fails", async () => {
+    const userId = oid();
+    const projectId = oid();
+    Project.findOne.mockResolvedValueOnce(null);
+    Project.create.mockResolvedValueOnce({ _id: projectId, name: "OrphanTest" });
+    ProjectMember.create.mockRejectedValueOnce(new Error("membership write failed"));
+    Project.findByIdAndDelete.mockResolvedValueOnce({ _id: projectId });
+    const next = vi.fn();
+
+    createProject(
+      { user: { _id: userId }, body: { name: "OrphanTest", description: "" } },
+      createMockRes(),
+      next
+    );
+    await flushAsync();
+
+    expect(Project.findByIdAndDelete).toHaveBeenCalledWith(projectId);
+    expect(next.mock.calls[0][0].message).toBe("membership write failed");
+  });
+
   it("getProjectById returns 200 for existing project and 404 when missing", async () => {
     const projectId = oid();
     const proj = { _id: projectId, name: "Alpha" };
     Project.findById.mockReturnValueOnce({
-      populate: vi.fn().mockResolvedValueOnce(proj),
+      populate: vi.fn(() => ({
+        lean: vi.fn().mockResolvedValueOnce(proj),
+      })),
     });
     const res = createMockRes();
 
@@ -115,7 +175,9 @@ describe("project controllers", () => {
     expect(res.json.mock.calls[0][0].data).toEqual(proj);
 
     Project.findById.mockReturnValueOnce({
-      populate: vi.fn().mockResolvedValueOnce(null),
+      populate: vi.fn(() => ({
+        lean: vi.fn().mockResolvedValueOnce(null),
+      })),
     });
     const next = vi.fn();
     getProjectById({ params: { projectId } }, createMockRes(), next);
@@ -267,6 +329,9 @@ describe("project controllers", () => {
     SubTask.deleteMany.mockResolvedValueOnce({});
     Task.deleteMany.mockResolvedValueOnce({});
     ProjectNote.deleteMany.mockResolvedValueOnce({});
+    IssueComment.deleteMany.mockResolvedValueOnce({});
+    IssueActivity.deleteMany.mockResolvedValueOnce({});
+    IssueLink.deleteMany.mockResolvedValueOnce({});
 
     const res = createMockRes();
     deleteProject({ params: { projectId } }, res, vi.fn());
@@ -278,13 +343,16 @@ describe("project controllers", () => {
     });
     expect(Task.deleteMany).toHaveBeenCalledWith({ project: projectId });
     expect(ProjectNote.deleteMany).toHaveBeenCalledWith({ project: projectId });
+    expect(IssueComment.deleteMany).toHaveBeenCalledWith({ project: projectId });
+    expect(IssueActivity.deleteMany).toHaveBeenCalledWith({ project: projectId });
+    expect(IssueLink.deleteMany).toHaveBeenCalledWith({ project: projectId });
     expect(deleteFilesFromDisk).toHaveBeenCalledWith([
       `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
     ]);
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
-  it("addMemberToProject validates email (400), returns 404 for unknown user, guards last admin (400), and upserts when valid", async () => {
+  it("addMemberToProject validates email (400), returns 404 for unknown user, rejects duplicates (409), handles 11000 race, and creates when valid", async () => {
     const projectId = oid();
     const nextBadEmail = vi.fn();
     addMemberToProject(
@@ -309,7 +377,7 @@ describe("project controllers", () => {
     const membership = { project: projectId, user: userId, role: "project_admin" };
     User.findOne.mockResolvedValueOnce({ _id: userId });
     ProjectMember.findOne.mockResolvedValueOnce(null);
-    ProjectMember.findOneAndUpdate.mockResolvedValueOnce(membership);
+    ProjectMember.create.mockResolvedValueOnce(membership);
 
     const res = createMockRes();
     addMemberToProject(
@@ -323,52 +391,48 @@ describe("project controllers", () => {
     await flushAsync();
 
     expect(User.findOne).toHaveBeenCalledWith({ email: "kabir@test.com" });
-    expect(ProjectMember.findOneAndUpdate).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.objectContaining({ role: "project_admin" }),
-      { new: true, upsert: true }
+    expect(ProjectMember.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: userId,
+        project: new mongoose.Types.ObjectId(projectId),
+        role: "project_admin",
+      })
     );
     expect(res.status).toHaveBeenCalledWith(201);
 
-    // Reject demoting the sole remaining admin via addMemberToProject
+    // Reject duplicate invite with 409 Conflict instead of overwriting role
     User.findOne.mockResolvedValueOnce({ _id: userId });
     ProjectMember.findOne.mockResolvedValueOnce({ role: "admin" });
-    ProjectMember.countDocuments.mockResolvedValueOnce(1);
-    const nextLastAdmin = vi.fn();
+    const nextDup = vi.fn();
     addMemberToProject(
       {
         params: { projectId },
         body: { email: "admin@test.com", role: "member" },
       },
       createMockRes(),
-      nextLastAdmin
+      nextDup
     );
     await flushAsync();
-    expect(nextLastAdmin.mock.calls[0][0].statusCode).toBe(400);
-    expect(nextLastAdmin.mock.calls[0][0].message).toContain(
-      "last remaining project admin"
-    );
+    expect(nextDup.mock.calls[0][0].statusCode).toBe(409);
+    expect(nextDup.mock.calls[0][0].message).toContain("already a member");
 
-    // Allow demoting an admin when >1 admins exist
+    // Handle concurrent duplicate-key 11000 race with 409 Conflict
     User.findOne.mockResolvedValueOnce({ _id: userId });
-    ProjectMember.findOne.mockResolvedValueOnce({ role: "admin" });
-    ProjectMember.countDocuments.mockResolvedValueOnce(2);
-    ProjectMember.findOneAndUpdate.mockResolvedValueOnce({
-      project: projectId,
-      user: userId,
-      role: "project_admin",
-    });
-    const resMultiAdmin = createMockRes();
+    ProjectMember.findOne.mockResolvedValueOnce(null);
+    const dupErr = new Error("E11000 duplicate key");
+    dupErr.code = 11000;
+    ProjectMember.create.mockRejectedValueOnce(dupErr);
+    const nextRace = vi.fn();
     addMemberToProject(
       {
         params: { projectId },
-        body: { email: "admin2@test.com", role: "project_admin" },
+        body: { email: "race@test.com", role: "member" },
       },
-      resMultiAdmin,
-      vi.fn()
+      createMockRes(),
+      nextRace
     );
     await flushAsync();
-    expect(resMultiAdmin.status).toHaveBeenCalledWith(201);
+    expect(nextRace.mock.calls[0][0].statusCode).toBe(409);
   });
 
   it("getProjectMembers throws 404 if project missing and aggregates members when present", async () => {
@@ -381,12 +445,25 @@ describe("project controllers", () => {
 
     const members = [{ user: { username: "ananya" }, role: "admin" }];
     Project.findById.mockResolvedValueOnce({ _id: projectId });
+    ProjectMember.countDocuments.mockResolvedValueOnce(1);
     ProjectMember.aggregate.mockResolvedValueOnce(members);
     const res = createMockRes();
-    getProjectMembers({ params: { projectId } }, res, vi.fn());
+    getProjectMembers({ params: { projectId }, query: {} }, res, vi.fn());
     await flushAsync();
     expect(res.status).toHaveBeenCalledWith(200);
+    const pipeline = ProjectMember.aggregate.mock.calls[0][0];
+    expect(pipeline).toEqual(
+      expect.arrayContaining([{ $sort: { createdAt: 1, _id: 1 } }])
+    );
     expect(res.json.mock.calls[0][0].data).toEqual(members);
+    expect(res.json.mock.calls[0][0].pagination).toEqual({
+      page: 1,
+      limit: 50,
+      total: 1,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPrevPage: false,
+    });
   });
 
   it("updateMemberRole validates userId (400), role (400), member existence (404), prevents demoting last admin (400), and updates (200)", async () => {

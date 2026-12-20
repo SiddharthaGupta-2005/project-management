@@ -21,7 +21,15 @@ describe("API client", () => {
   });
 
   describe("token storage helpers", () => {
-    it("reads, stores, partially updates, and clears auth tokens", () => {
+    it("defaults to cookie mode without storing tokens in localStorage when VITE_AUTH_MODE is unset", () => {
+      setStoredTokens({ accessToken: "acc-def", refreshToken: "ref-def" });
+      expect(localStorage.getItem("pc_access_token")).toBeNull();
+      expect(localStorage.getItem("pc_refresh_token")).toBeNull();
+      expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
+    });
+
+    it("reads, stores, partially updates, and clears auth tokens when VITE_AUTH_MODE=hybrid", () => {
+      vi.stubEnv("VITE_AUTH_MODE", "hybrid");
       expect(getStoredTokens()).toEqual({ accessToken: "", refreshToken: "" });
 
       setStoredTokens({ accessToken: "acc-1", refreshToken: "ref-1" });
@@ -51,20 +59,22 @@ describe("API client", () => {
   });
 
   describe("resolveApiUrl", () => {
-    it("normalizes /api/v1 paths, relative paths, and external URLs", () => {
+    it("normalizes /api/v1 paths, relative paths, allows same-origin URLs, and blocks external URLs", () => {
       expect(resolveApiUrl("/api/v1/tasks/p1/attachments/file.pdf")).toBe(
         "/api/v1/tasks/p1/attachments/file.pdf"
       );
       expect(resolveApiUrl("/healthcheck/")).toBe("/api/v1/healthcheck/");
-      expect(resolveApiUrl("https://files.example.com/a.png")).toBe(
-        "https://files.example.com/a.png"
-      );
+      const sameOrigin = `${window.location.origin}/api/v1/tasks/p1/attachments/a.png`;
+      expect(resolveApiUrl(sameOrigin)).toBe(sameOrigin);
+      expect(() => resolveApiUrl("https://files.example.com/a.png")).toThrow();
+      expect(() => resolveApiUrl("//evil.example.com/a.png")).toThrow();
       expect(resolveApiUrl("")).toBe("");
     });
   });
 
   describe("apiRequest", () => {
-    it("sends JSON body, Content-Type, credentials, and Bearer token when stored", async () => {
+    it("sends JSON body, Content-Type, credentials, and Bearer token when VITE_AUTH_MODE=hybrid", async () => {
+      vi.stubEnv("VITE_AUTH_MODE", "hybrid");
       setStoredTokens({ accessToken: "tok-123" });
       const fetchMock = vi
         .fn()
@@ -140,6 +150,7 @@ describe("API client", () => {
     });
 
     it("refreshes access token once on 401 and retries original request with new token", async () => {
+      vi.stubEnv("VITE_AUTH_MODE", "hybrid");
       setStoredTokens({ accessToken: "expired-acc", refreshToken: "ref-1" });
       const fetchMock = vi
         .fn()
@@ -169,6 +180,7 @@ describe("API client", () => {
     });
 
     it("deduplicates concurrent refresh calls and clears tokens when refresh fails", async () => {
+      vi.stubEnv("VITE_AUTH_MODE", "hybrid");
       setStoredTokens({ accessToken: "old-acc", refreshToken: "old-ref" });
       const fetchMock = vi
         .fn()
@@ -204,10 +216,27 @@ describe("API client", () => {
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
+
+    it("does not attempt token refresh on /auth/logout or /auth/refresh-token 401 responses", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Unauthorized" }))
+        .mockResolvedValueOnce(jsonResponse(401, { message: "Invalid token" }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        apiRequest("/auth/logout", { method: "POST" })
+      ).rejects.toMatchObject({ status: 401 });
+      await expect(
+        apiRequest("/auth/refresh-token", { method: "POST" })
+      ).rejects.toMatchObject({ status: 401 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("fetchAttachmentBlob", () => {
-    it("fetches attachment with credentials and Bearer token and returns Blob", async () => {
+    it("fetches attachment with credentials and Bearer token in hybrid mode and returns Blob", async () => {
+      vi.stubEnv("VITE_AUTH_MODE", "hybrid");
       setStoredTokens({ accessToken: "att-acc" });
       const fetchMock = vi.fn().mockResolvedValueOnce(
         new Response("pdf-bytes", {
@@ -236,6 +265,7 @@ describe("API client", () => {
     });
 
     it("refreshes access token once on 401 and retries attachment fetch", async () => {
+      vi.stubEnv("VITE_AUTH_MODE", "hybrid");
       setStoredTokens({ accessToken: "old-acc", refreshToken: "ref-1" });
       const fetchMock = vi
         .fn()

@@ -108,4 +108,44 @@ describe("demoData engine", () => {
       demoApi.updateNote("p_1", "missing", { content: "X" })
     ).rejects.toThrow("Note not found");
   });
+
+  it("enforces duplicate invite 409, last-admin protection, assignee cleanup, reset isolation, and pagination", async () => {
+    const invited = await demoApi.addMember("p_1", {
+      email: "temp@company.com",
+      role: "member",
+    });
+
+    await expect(
+      demoApi.addMember("p_1", { email: "temp@company.com", role: "admin" })
+    ).rejects.toMatchObject({ status: 409 });
+
+    await expect(
+      demoApi.updateMemberRole("p_1", "u_1", { newRole: "member" })
+    ).rejects.toMatchObject({ status: 400 });
+
+    await expect(demoApi.removeMember("p_1", "u_1")).rejects.toMatchObject({
+      status: 400,
+    });
+
+    const fd = new FormData();
+    fd.append("title", "Assigned task");
+    fd.append("assignedTo", invited.data.user._id);
+    const task = await demoApi.createTask("p_1", fd);
+    expect(task.data.assignedTo._id).toBe(invited.data.user._id);
+
+    await demoApi.removeMember("p_1", invited.data.user._id);
+    const updatedTask = await demoApi.getTaskById("p_1", task.data._id);
+    expect(updatedTask.data.assignedTo).toBeUndefined();
+
+    const page1 = await demoApi.getTasks("p_1", { page: 1, limit: 1 });
+    expect(page1.data).toHaveLength(1);
+    expect(page1.pagination.hasNextPage).toBe(true);
+
+    resetDemoState();
+    const reAdded = await demoApi.addMember("p_1", {
+      email: "temp@company.com",
+      role: "member",
+    });
+    expect(reAdded.data.user._id).not.toBe(invited.data.user._id);
+  });
 });

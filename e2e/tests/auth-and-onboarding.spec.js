@@ -95,10 +95,22 @@ test.describe("E2E: Auth, SMTP Email Verification, Password Reset, and Theme Per
     );
     expect(persistedAccent).toBe("#047857");
 
-    // Capture refresh token before sign-out & password reset to verify revocation afterward
-    const priorRefreshToken = await page.evaluate(() =>
-      localStorage.getItem("pc_refresh_token")
-    );
+    // Verify cookie-only default avoids localStorage token persistence and capture HttpOnly refreshToken cookie
+    const localStorageTokens = await page.evaluate(() => ({
+      access: localStorage.getItem("pc_access_token"),
+      refresh: localStorage.getItem("pc_refresh_token"),
+    }));
+    expect(localStorageTokens).toEqual({ access: null, refresh: null });
+
+    const rootCookies = await page.context().cookies("http://localhost:8100");
+    expect(rootCookies.find((c) => c.name === "refreshToken")).toBeUndefined();
+
+    const authCookies = await page
+      .context()
+      .cookies("http://localhost:8100/api/v1/auth");
+    const priorRefreshToken = authCookies.find(
+      (c) => c.name === "refreshToken"
+    )?.value;
     expect(priorRefreshToken).toBeTruthy();
 
     // 5. Sign out -> Forgot password -> SMTP reset token -> Sign in with new password

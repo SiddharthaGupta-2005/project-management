@@ -1,16 +1,22 @@
-import dotenv from "dotenv";
+import "dotenv/config";
 import mongoose from "mongoose";
 import app from "./app.js";
 import connectDB from "./db/index.js";
-
-dotenv.config({
-  path: "./.env",
-});
+import { closeRedis } from "./db/redis.js";
+import { closeEmailQueue } from "./queues/email.queue.js";
+import { ensureJiraBackfill } from "./utils/jira-backfill.js";
 
 const REQUIRED_ENV_VARS = [
   "MONGODB_URI",
   "ACCESS_TOKEN_SECRET",
   "REFRESH_TOKEN_SECRET",
+  ...(process.env.NODE_ENV === "production"
+    ? [
+        "CORS_ORIGIN",
+        "EMAIL_VERIFICATION_REDIRECT_URL",
+        "FORGOT_PASSWORD_REDIRECT_URL",
+      ]
+    : []),
 ];
 
 const missingEnvVars = REQUIRED_ENV_VARS.filter(
@@ -51,6 +57,8 @@ const gracefulShutdown = async (signal, exitCode = 0) => {
     if (mongoose.connection.readyState !== 0) {
       await mongoose.connection.close();
     }
+    await closeEmailQueue();
+    await closeRedis();
     clearTimeout(forceExitTimer);
     process.exit(exitCode);
   } catch (err) {
@@ -74,7 +82,8 @@ process.on("uncaughtException", (error) => {
 });
 
 connectDB()
-  .then(() => {
+  .then(async () => {
+    await ensureJiraBackfill();
     server = app.listen(port, () => {
       console.log(`Project Camp Backend listening on http://localhost:${port}`);
     });

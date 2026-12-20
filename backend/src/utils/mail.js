@@ -1,12 +1,59 @@
 import Mailgen from "mailgen";
 import nodemailer from "nodemailer";
 
+const HTML_ESCAPE_MAP = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
+
+const validateSingleEmailRecipient = (email) => {
+  if (typeof email !== "string") {
+    throw new Error("Recipient email must be a single string address");
+  }
+  const trimmed = email.trim();
+  if (
+    !trimmed ||
+    /[\r\n,;<>]/.test(trimmed) ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
+  ) {
+    throw new Error("Recipient email address is invalid");
+  }
+  return trimmed;
+};
+
+const validateEmailSubject = (subject) => {
+  if (typeof subject !== "string") {
+    throw new Error("Email subject must be a string");
+  }
+  if (/[\r\n]/.test(subject) || !subject.trim()) {
+    throw new Error("Email subject contains invalid characters");
+  }
+  return subject.trim();
+};
+
+const resolveMailProductLink = () => {
+  const firstOrigin = (process.env.CORS_ORIGIN || "http://localhost:5173")
+    .split(",")
+    .map((origin) => origin.trim())
+    .find((origin) => /^https?:\/\//i.test(origin));
+  return firstOrigin || "http://localhost:5173";
+};
+
 const sendEmail = async (options) => {
+  const to = validateSingleEmailRecipient(options?.email);
+  const subject = validateEmailSubject(options?.subject);
+
   const mailGenerator = new Mailgen({
     theme: "default",
     product: {
       name: "Project Camp",
-      link: process.env.CORS_ORIGIN || "http://localhost:5173",
+      link: resolveMailProductLink(),
     },
   });
 
@@ -18,9 +65,10 @@ const sendEmail = async (options) => {
     Number(process.env.SMTP_PORT || process.env.MAILTRAP_SMTP_PORT) || 2525;
   const user = process.env.SMTP_USER || process.env.MAILTRAP_SMTP_USER;
   const pass = process.env.SMTP_PASS || process.env.MAILTRAP_SMTP_PASS;
-  const isProduction = process.env.NODE_ENV === "production";
+  const env = process.env.NODE_ENV || "development";
+  const shouldThrowOnError = !["development", "test"].includes(env);
 
-  if (!host && isProduction) {
+  if (!host && shouldThrowOnError) {
     const missingHostError = new Error("SMTP host is not configured");
     console.error(
       "Email service failed in production:",
@@ -32,6 +80,9 @@ const sendEmail = async (options) => {
   const transportConfig = {
     host,
     port,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
     auth: {
       user,
       pass,
@@ -48,8 +99,8 @@ const sendEmail = async (options) => {
 
   const mail = {
     from: process.env.MAIL_FROM || "no-reply@projectcamp.local",
-    to: options.email,
-    subject: options.subject,
+    to,
+    subject,
     text: emailTextual,
     html: emailHtml,
   };
@@ -57,7 +108,7 @@ const sendEmail = async (options) => {
   try {
     await transporter.sendMail(mail);
   } catch (error) {
-    if (isProduction) {
+    if (shouldThrowOnError) {
       console.error("Email service failed in production:", error.message);
       throw error;
     }
@@ -71,7 +122,7 @@ const sendEmail = async (options) => {
 const emailVerificationMailgenContent = (username, verificationUrl) => {
   return {
     body: {
-      name: username,
+      name: escapeHtml(username),
       intro: "Welcome to Project Camp! We're excited to have you on board.",
       action: {
         instructions:
@@ -91,7 +142,7 @@ const emailVerificationMailgenContent = (username, verificationUrl) => {
 const forgotPasswordMailgenContent = (username, passwordResetUrl) => {
   return {
     body: {
-      name: username,
+      name: escapeHtml(username),
       intro: "We received a request to reset the password for your account.",
       action: {
         instructions: "To reset your password, click the button below:",
@@ -108,6 +159,7 @@ const forgotPasswordMailgenContent = (username, passwordResetUrl) => {
 };
 
 export {
+  escapeHtml,
   sendEmail,
   emailVerificationMailgenContent,
   forgotPasswordMailgenContent,

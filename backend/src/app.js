@@ -7,6 +7,10 @@ import authRouter from "./routes/auth.routes.js";
 import projectRouter from "./routes/project.routes.js";
 import taskRouter from "./routes/task.routes.js";
 import noteRouter from "./routes/note.routes.js";
+import sprintRouter from "./routes/sprint.routes.js";
+import searchRouter from "./routes/search.routes.js";
+import filterRouter from "./routes/filter.routes.js";
+import notificationRouter from "./routes/notification.routes.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 import { sanitizeRequest } from "./middlewares/sanitize.middleware.js";
 import { apiLimiter, authLimiter } from "./middlewares/rate-limit.middleware.js";
@@ -17,12 +21,65 @@ function parseTrustProxy(val) {
     return false;
   }
   if (val === "true") {
-    return true;
+    throw new Error(
+      'TRUST_PROXY="true" is insecure and disallowed; configure a hop count (e.g. "1") or trusted proxy specifier (e.g. "loopback").'
+    );
   }
   if (/^\d+$/.test(val)) {
-    return Number(val);
+    const hops = Number(val);
+    if (hops < 0 || hops > 10) {
+      throw new Error("TRUST_PROXY hop count must be between 0 and 10.");
+    }
+    return hops;
   }
   return val;
+}
+
+function resolveCorsOrigins() {
+  const isProduction = process.env.NODE_ENV === "production";
+  const raw = process.env.CORS_ORIGIN;
+
+  if (!raw || !raw.trim()) {
+    if (isProduction) {
+      throw new Error(
+        "CORS_ORIGIN must be explicitly configured in NODE_ENV=production."
+      );
+    }
+    return ["http://localhost:5173"];
+  }
+
+  const origins = raw
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  if (origins.length === 0) {
+    throw new Error("CORS_ORIGIN must include at least one valid origin.");
+  }
+
+  for (const origin of origins) {
+    if (origin === "*" || origin.toLowerCase() === "null") {
+      throw new Error(
+        `Insecure CORS_ORIGIN entry "${origin}" is disallowed when credentials are enabled.`
+      );
+    }
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error(`Invalid CORS_ORIGIN URL: "${origin}".`);
+    }
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.origin !== origin
+    ) {
+      throw new Error(
+        `CORS_ORIGIN entry "${origin}" must be a clean http(s) origin without trailing slash or path.`
+      );
+    }
+  }
+
+  return origins;
 }
 
 const app = express();
@@ -43,11 +100,7 @@ app.use(sanitizeRequest);
 app.use(cookieParser());
 
 // CORS configuration
-const corsOrigin = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(",")
-      .map((origin) => origin.trim())
-      .filter(Boolean)
-  : "http://localhost:5173";
+const corsOrigin = resolveCorsOrigins();
 
 app.use(
   cors({
@@ -68,6 +121,10 @@ app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/projects", projectRouter);
 app.use("/api/v1/tasks", taskRouter);
 app.use("/api/v1/notes", noteRouter);
+app.use("/api/v1/sprints", sprintRouter);
+app.use("/api/v1/issues", searchRouter);
+app.use("/api/v1/filters", filterRouter);
+app.use("/api/v1/notifications", notificationRouter);
 
 // Root welcome route
 app.get("/", (req, res) => {

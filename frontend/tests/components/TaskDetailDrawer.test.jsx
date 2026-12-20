@@ -86,7 +86,7 @@ describe("TaskDetailDrawer", () => {
     expect(onCloseMock).toHaveBeenCalledTimes(1);
   });
 
-  it("renders read-only view for member and allows toggling subtask completion only", async () => {
+  it("allows member to edit issue fields and subtasks, but hides Delete task", async () => {
     const user = userEvent.setup();
     render(
       <TaskDetailDrawer
@@ -99,24 +99,13 @@ describe("TaskDetailDrawer", () => {
       />
     );
 
-    expect(
-      await screen.findByRole("heading", { name: "Configure auth" })
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText("Title")).toHaveValue("Configure auth");
     expect(screen.getByText("1/2 done")).toBeInTheDocument();
     expect(screen.getByText("auth diagram.png")).toBeInTheDocument();
 
-    // Member cannot edit task, delete task, add subtasks, delete subtasks, or upload attachments
-    expect(screen.queryByLabelText("Title")).not.toBeInTheDocument();
+    // Member CAN edit task and subtasks, but CANNOT delete task
     expect(screen.queryByTitle("Delete task")).not.toBeInTheDocument();
-    expect(
-      screen.queryByPlaceholderText("Add a subtask...")
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByLabelText("Delete subtask")
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("Upload additional attachments")
-    ).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Add a subtask...")).toBeInTheDocument();
 
     const checkboxes = screen.getAllByRole("checkbox");
     await user.click(checkboxes[1]);
@@ -217,13 +206,22 @@ describe("TaskDetailDrawer", () => {
     expect(onCloseMock).toHaveBeenCalledTimes(2);
   });
 
-  it("opens blob: attachments directly via window.open without calling fetchAttachmentBlob", async () => {
+  it("opens safe raster image blob: URLs via window.open and forces download for non-image blob: attachments", async () => {
     const user = userEvent.setup();
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => ({}));
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
     api.getTaskById.mockResolvedValueOnce({
       data: {
         ...baseTask,
         attachments: [
+          {
+            url: "blob:http://localhost:5173/preview-img",
+            mimetype: "image/png",
+            size: 128,
+          },
           {
             url: "blob:http://localhost:5173/temp-file",
             mimetype: "text/plain",
@@ -244,14 +242,17 @@ describe("TaskDetailDrawer", () => {
       />
     );
 
-    const openBtn = await screen.findByRole("button", { name: /Open/i });
-    await user.click(openBtn);
-
+    const openBtns = await screen.findAllByRole("button", { name: /Open/i });
+    await user.click(openBtns[0]);
     expect(openSpy).toHaveBeenCalledWith(
-      "blob:http://localhost:5173/temp-file",
+      "blob:http://localhost:5173/preview-img",
       "_blank",
       "noopener,noreferrer"
     );
+
+    await user.click(openBtns[1]);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(mockFetchAttachmentBlob).not.toHaveBeenCalled();
   });
 
@@ -298,7 +299,7 @@ describe("TaskDetailDrawer", () => {
     const revokeSpy = vi.fn();
     URL.revokeObjectURL = revokeSpy;
     mockFetchAttachmentBlob
-      .mockResolvedValueOnce(new Blob(["pdf"], { type: "application/pdf" }))
+      .mockResolvedValueOnce(new Blob(["pngbytes"], { type: "image/png" }))
       .mockRejectedValueOnce(new Error("Forbidden attachment"));
 
     api.getTaskById.mockResolvedValueOnce({
@@ -306,8 +307,8 @@ describe("TaskDetailDrawer", () => {
         ...baseTask,
         attachments: [
           {
-            url: "/api/v1/tasks/p1/attachments/17000-spec.pdf",
-            mimetype: "application/pdf",
+            url: "/api/v1/tasks/p1/attachments/17000-shot.png",
+            mimetype: "image/png",
             size: 4096,
           },
         ],
@@ -330,7 +331,7 @@ describe("TaskDetailDrawer", () => {
 
     await waitFor(() =>
       expect(mockFetchAttachmentBlob).toHaveBeenCalledWith(
-        "/api/v1/tasks/p1/attachments/17000-spec.pdf"
+        "/api/v1/tasks/p1/attachments/17000-shot.png"
       )
     );
     expect(openSpy).toHaveBeenCalledWith(
@@ -342,6 +343,151 @@ describe("TaskDetailDrawer", () => {
     await user.click(openBtn);
     await waitFor(() =>
       expect(notifyMock).toHaveBeenCalledWith("Forbidden attachment", "error")
+    );
+  });
+
+  it("supports M1 Jira features: Markdown preview, comments with @mentions, activity, links, watch, and attachment delete", async () => {
+    const user = userEvent.setup();
+    api.getComments = vi.fn().mockResolvedValue({ data: [] });
+    api.createComment = vi.fn().mockResolvedValue({
+      data: {
+        _id: "c1",
+        body: "Ping @ananya",
+        author: { _id: "u1", username: "ananya", fullName: "Ananya Rao" },
+        createdAt: "2026-12-10T12:00:00.000Z",
+      },
+    });
+    api.getTaskActivity = vi.fn().mockResolvedValue({
+      data: [
+        {
+          _id: "a1",
+          action: "updated",
+          actor: { username: "ananya", fullName: "Ananya Rao" },
+          changes: [{ field: "status", from: "todo", to: "in_progress" }],
+          createdAt: "2026-12-10T12:00:00.000Z",
+        },
+      ],
+    });
+    api.watchTask = vi.fn().mockResolvedValue({ data: { watchers: ["u1"] } });
+    api.addIssueLink = vi.fn().mockResolvedValue({ data: {} });
+    api.deleteIssueLink = vi.fn().mockResolvedValue({ data: {} });
+    api.deleteTaskAttachment = vi.fn().mockResolvedValue({ data: {} });
+    api.getTaskById.mockResolvedValue({
+      data: {
+        ...baseTask,
+        links: [
+          {
+            _id: "lnk1",
+            linkType: "blocks",
+            direction: "outbound",
+            issue: {
+              _id: "t3",
+              issueKey: "CORE-3",
+              title: "Blocked downstream",
+              status: "todo",
+            },
+          },
+        ],
+      },
+    });
+    mockUseAuth.mockReturnValue({
+      api,
+      user: { _id: "u1", username: "ananya" },
+      notify: notifyMock,
+      isDemo: false,
+    });
+
+    render(
+      <TaskDetailDrawer
+        projectId="p1"
+        project={{ _id: "p1", key: "CORE" }}
+        allTasks={[
+          baseTask,
+          { _id: "t2", issueKey: "CORE-2", title: "Target issue" },
+        ]}
+        taskId="t1"
+        role="admin"
+        members={members}
+        onClose={onCloseMock}
+        onChanged={onChangedMock}
+      />
+    );
+
+    await screen.findByLabelText("Title");
+
+    // Markdown Preview tab
+    await user.click(screen.getByRole("tab", { name: "Preview" }));
+    expect(screen.getByText("Set up JWT cookies")).toBeInTheDocument();
+
+    // Watch toggle
+    await user.click(screen.getByTitle("Watch issue"));
+    await waitFor(() => expect(api.watchTask).toHaveBeenCalledWith("p1", "t1"));
+
+    // Delete attachment
+    await user.click(screen.getByLabelText("Delete attachment"));
+    await waitFor(() =>
+      expect(api.deleteTaskAttachment).toHaveBeenCalledWith(
+        "p1",
+        "t1",
+        "17000-auth%20diagram.png"
+      )
+    );
+
+    // Existing backend-shaped issue link (lnk.issue) renders and can be removed
+    expect(screen.getByText(/CORE-3 Blocked downstream/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Remove link"));
+    await waitFor(() =>
+      expect(api.deleteIssueLink).toHaveBeenCalledWith("p1", "t1", "lnk1")
+    );
+
+    // Add issue link
+    await user.selectOptions(screen.getByLabelText("Target issue"), "t2");
+    await user.click(screen.getByRole("button", { name: "Link" }));
+    await waitFor(() =>
+      expect(api.addIssueLink).toHaveBeenCalledWith("p1", "t1", {
+        targetTaskId: "t2",
+        linkType: "blocks",
+      })
+    );
+
+    // Comment with @mention autocomplete
+    const commentBox = screen.getByPlaceholderText(/Add a comment/);
+    await user.type(commentBox, "Ping @ana");
+    await user.click(await screen.findByText("@ananya"));
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenCalledWith("p1", "t1", {
+        body: "Ping @ananya",
+      })
+    );
+
+    // Activity tab
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    expect(await screen.findByText("updated")).toBeInTheDocument();
+
+    // Worklogs tab
+    api.getWorklogs = vi.fn().mockResolvedValue({ data: [] });
+    api.createWorklog = vi.fn().mockResolvedValue({
+      data: {
+        _id: "wl1",
+        timeSpentMinutes: 150,
+        description: "Auth refactor",
+        author: { _id: "u1", username: "ananya", fullName: "Ananya Rao" },
+        createdAt: "2026-12-10T12:00:00.000Z",
+      },
+    });
+    await user.click(screen.getByRole("tab", { name: "Worklogs" }));
+    await user.type(screen.getByLabelText("Time spent"), "2h 30m");
+    await user.type(
+      screen.getByPlaceholderText("Work description (optional)"),
+      "Auth refactor"
+    );
+    await user.click(screen.getByRole("button", { name: "Log work" }));
+    await waitFor(() =>
+      expect(api.createWorklog).toHaveBeenCalledWith("p1", "t1", {
+        timeSpentMinutes: 150,
+        description: "Auth refactor",
+      })
     );
   });
 });

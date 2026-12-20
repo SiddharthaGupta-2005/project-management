@@ -9,7 +9,15 @@ import { formatDate, getInitials } from "../utils/format.js";
 import { PlusIcon, TrashIcon } from "./Icons.jsx";
 import { Modal } from "./Modal.jsx";
 
-export function MembersView({ projectId, role, members, onRefresh }) {
+export function MembersView({
+  projectId,
+  role,
+  members,
+  onRefresh,
+  pagination,
+  loadingMore,
+  onLoadMore,
+}) {
   const { api, user, notify } = useAuth();
   const [showInvite, setShowInvite] = useState(false);
   const [email, setEmail] = useState("");
@@ -187,6 +195,21 @@ export function MembersView({ projectId, role, members, onRefresh }) {
           </tbody>
         </table>
       </div>
+
+      {pagination?.hasNextPage && onLoadMore && (
+        <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onLoadMore}
+            disabled={loadingMore}
+          >
+            {loadingMore
+              ? "Loading..."
+              : `Load more members (${members.length} of ${pagination.total})`}
+          </button>
+        </div>
+      )}
 
       {showInvite && (
         <Modal

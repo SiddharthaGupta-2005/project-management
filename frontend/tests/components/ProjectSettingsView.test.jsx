@@ -116,4 +116,43 @@ describe("ProjectSettingsView", () => {
       expect(notifyMock).toHaveBeenCalledWith("Delete failed", "error")
     );
   });
+
+  it("manages workflow columns and project labels", async () => {
+    const user = userEvent.setup();
+    api.updateWorkflow = vi.fn().mockResolvedValue({ data: {} });
+    api.updateLabels = vi.fn().mockResolvedValue({ data: {} });
+
+    render(
+      <ProjectSettingsView
+        project={{
+          _id: "p1",
+          key: "CORE",
+          name: "Alpha",
+          projectType: "scrum",
+          labels: ["backend"],
+        }}
+        onUpdated={onUpdatedMock}
+        onDeleted={onDeletedMock}
+      />
+    );
+
+    expect(screen.getByText("CORE")).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText("New column name..."), "QA");
+    await user.click(screen.getByRole("button", { name: "Add column" }));
+    await user.click(screen.getByRole("button", { name: "Save workflow" }));
+
+    await waitFor(() => expect(api.updateWorkflow).toHaveBeenCalledTimes(1));
+    expect(api.updateWorkflow.mock.calls[0][1].workflowColumns.some((c) => c.name === "QA")).toBe(true);
+
+    await user.type(screen.getByPlaceholderText("Add project label..."), "urgent");
+    await user.click(screen.getByRole("button", { name: "Add label" }));
+    await user.click(screen.getByRole("button", { name: "Save labels" }));
+
+    await waitFor(() =>
+      expect(api.updateLabels).toHaveBeenCalledWith("p1", {
+        labels: ["backend", "urgent"],
+      })
+    );
+  });
 });

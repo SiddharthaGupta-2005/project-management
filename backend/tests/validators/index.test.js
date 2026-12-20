@@ -68,6 +68,28 @@ describe("express-validator chains", () => {
         ])
       );
     });
+
+    it("preserves leading/trailing spaces on registration password and enforces 72 UTF-8 byte cap", async () => {
+      const padded = await runValidator(userRegisterValidator(), {
+        email: "user@example.com",
+        username: "ananya",
+        password: "  secret123  ",
+      });
+      expect(padded.isValid).toBe(true);
+      expect(padded.body.password).toBe("  secret123  ");
+
+      const tooManyBytes = await runValidator(userRegisterValidator(), {
+        email: "user@example.com",
+        username: "ananya",
+        password: "é".repeat(37), // 74 UTF-8 bytes (< 128 chars)
+      });
+      expect(tooManyBytes.isValid).toBe(false);
+      expect(tooManyBytes.errors).toEqual(
+        expect.arrayContaining([
+          { path: "password", msg: "Password must be at most 72 UTF-8 bytes" },
+        ])
+      );
+    });
   });
 
   describe("userLoginValidator", () => {
@@ -280,7 +302,7 @@ describe("express-validator chains", () => {
       const bad = await runValidator(createTaskValidator(), {
         title: "",
         assignedTo: "not-a-mongo-id",
-        status: "archived",
+        status: "Bad Status!",
       });
 
       expect(ok.isValid).toBe(true);
@@ -289,7 +311,7 @@ describe("express-validator chains", () => {
         { path: "assignedTo", msg: "assignedTo must be a valid user ID" },
         {
           path: "status",
-          msg: "Status must be one of: todo, in_progress, done",
+          msg: "Status must be a valid workflow column id",
         },
       ]);
     });
@@ -303,7 +325,7 @@ describe("express-validator chains", () => {
       const bad = await runValidator(updateTaskValidator(), {
         title: "  ",
         assignedTo: "invalid-id",
-        status: "blocked",
+        status: "Bad Status!",
       });
 
       expect(okPartial.isValid).toBe(true);
@@ -312,7 +334,7 @@ describe("express-validator chains", () => {
         { path: "assignedTo", msg: "assignedTo must be a valid user ID" },
         {
           path: "status",
-          msg: "Status must be one of: todo, in_progress, done",
+          msg: "Status must be a valid workflow column id",
         },
       ]);
     });

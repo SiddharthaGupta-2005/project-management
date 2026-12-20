@@ -1,16 +1,74 @@
+import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import { User } from "../models/user.models.js";
 import { ApiError } from "../utils/api-error.js";
 import { ApiResponse } from "../utils/api-response.js";
 import { asyncHandler } from "../utils/async-handler.js";
-import {
-  emailVerificationMailgenContent,
-  forgotPasswordMailgenContent,
-  sendEmail,
-} from "../utils/mail.js";
+import { USER_TEMPORARY_TOKEN_EXPIRY } from "../utils/constants.js";
+import { EMAIL_JOB_TYPES, enqueueEmailJob } from "../queues/email.queue.js";
 
 const ALLOWED_SAME_SITE = new Set(["lax", "strict", "none"]);
+const DUMMY_BCRYPT_HASH =
+  "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+const RESEND_COOLDOWN_MS = 60 * 1000;
+const DEFAULT_ACCESS_COOKIE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_REFRESH_COOKIE_MAX_AGE_MS = 10 * 24 * 60 * 60 * 1000;
+const DURATION_UNITS_MS = {
+  ms: 1,
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+  w: 7 * 24 * 60 * 60 * 1000,
+};
+
+const parseDurationToMs = (value, fallbackMs) => {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value * 1000;
+  }
+  if (typeof value !== "string") {
+    return fallbackMs;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return fallbackMs;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return seconds > 0 ? seconds * 1000 : fallbackMs;
+  }
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)$/i);
+  if (!match) {
+    return fallbackMs;
+  }
+  const amount = Number(match[1]);
+  const unitMs = DURATION_UNITS_MS[match[2].toLowerCase()];
+  if (!Number.isFinite(amount) || amount <= 0 || !unitMs) {
+    return fallbackMs;
+  }
+  return Math.floor(amount * unitMs);
+};
+
+const isWithinTokenCooldown = (expiryValue) => {
+  if (!expiryValue) {
+    return false;
+  }
+  const expiryMs = new Date(expiryValue).getTime();
+  const issuedAtMs = expiryMs - USER_TEMPORARY_TOKEN_EXPIRY;
+  const now = Date.now();
+  return (
+    Number.isFinite(issuedAtMs) &&
+    now >= issuedAtMs &&
+    now - issuedAtMs < RESEND_COOLDOWN_MS
+  );
+};
+const getJwtVerifyOptions = () => ({
+  algorithms: ["HS256"],
+  issuer: process.env.JWT_ISSUER || "project-camp-api",
+  audience: process.env.JWT_AUDIENCE || "project-camp-client",
+});
 
 const hashToken = (token) =>
   crypto.createHash("sha256").update(token).digest("hex");
@@ -54,23 +112,27 @@ const generateAccessAndRefreshTokens = async (userId) => {
   }
 };
 
-const getCookieOptions = () => {
+const getCookieOptions = ({ isRefresh = false, maxAge } = {}) => {
   const rawSameSite = (process.env.COOKIE_SAME_SITE || "lax")
     .trim()
     .toLowerCase();
   const sameSite = ALLOWED_SAME_SITE.has(rawSameSite) ? rawSameSite : "lax";
+  const isProduction = process.env.NODE_ENV === "production";
   const secure =
-    sameSite === "none"
+    sameSite === "none" || isProduction
       ? true
-      : process.env.COOKIE_SECURE !== undefined
-        ? process.env.COOKIE_SECURE === "true"
-        : process.env.NODE_ENV === "production";
+      : process.env.COOKIE_SECURE === "true";
 
   const options = {
     httpOnly: true,
     secure,
     sameSite,
+    path: isRefresh ? "/api/v1/auth" : "/",
   };
+
+  if (maxAge !== undefined) {
+    options.maxAge = maxAge;
+  }
 
   const domain = process.env.COOKIE_DOMAIN?.trim();
   if (domain) {
@@ -78,6 +140,41 @@ const getCookieOptions = () => {
   }
 
   return options;
+};
+
+const getTrustedRedirectBaseUrl = (envVarName, defaultPath) => {
+  const configured = process.env[envVarName]?.trim();
+  if (configured) {
+    let parsed;
+    try {
+      parsed = new URL(configured);
+    } catch {
+      throw new ApiError(500, `${envVarName} must be a valid HTTP(S) URL`);
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      throw new ApiError(500, `${envVarName} must use http or https protocol`);
+    }
+    return configured.replace(/\/+$/, "");
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new ApiError(500, `${envVarName} must be configured in production`);
+  }
+
+  const publicAppUrl = process.env.APP_PUBLIC_URL?.trim();
+  if (publicAppUrl && /^https?:\/\//i.test(publicAppUrl)) {
+    return `${publicAppUrl.replace(/\/+$/, "")}${defaultPath}`;
+  }
+
+  const primaryCorsOrigin = (process.env.CORS_ORIGIN || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .find((origin) => /^https?:\/\//i.test(origin));
+  if (primaryCorsOrigin) {
+    return `${primaryCorsOrigin.replace(/\/+$/, "")}${defaultPath}`;
+  }
+
+  return `http://localhost:${process.env.PORT || 8000}/api/v1/auth${defaultPath}`;
 };
 
 const registerUser = asyncHandler(async (req, res) => {
@@ -91,13 +188,26 @@ const registerUser = asyncHandler(async (req, res) => {
     throw new ApiError(409, "User with email or username already exists");
   }
 
-  const user = await User.create({
-    email,
-    password,
-    username,
-    fullName,
-    isEmailVerified: false,
-  });
+  const verificationBaseUrl = getTrustedRedirectBaseUrl(
+    "EMAIL_VERIFICATION_REDIRECT_URL",
+    "/verify-email"
+  );
+
+  let user;
+  try {
+    user = await User.create({
+      email,
+      password,
+      username,
+      fullName,
+      isEmailVerified: false,
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      throw new ApiError(409, "User with email or username already exists");
+    }
+    throw error;
+  }
 
   const { unHashedToken, hashedToken, tokenExpiry } =
     user.generateTemporaryToken();
@@ -106,18 +216,21 @@ const registerUser = asyncHandler(async (req, res) => {
   user.emailVerificationExpiry = tokenExpiry;
   await user.save({ validateBeforeSave: false });
 
-  const verificationBaseUrl =
-    process.env.EMAIL_VERIFICATION_REDIRECT_URL ||
-    `${req.protocol}://${req.get("host")}/api/v1/auth/verify-email`;
-
-  await sendEmail({
-    email: user.email,
-    subject: "Please verify your email",
-    mailgenContent: emailVerificationMailgenContent(
-      user.username,
-      `${verificationBaseUrl}/${unHashedToken}`
-    ),
-  });
+  try {
+    await enqueueEmailJob({
+      type: EMAIL_JOB_TYPES.EMAIL_VERIFICATION,
+      email: user.email,
+      subject: "Please verify your email",
+      username: user.username,
+      verificationUrl: `${verificationBaseUrl}/${unHashedToken}`,
+    });
+  } catch {
+    await User.findByIdAndDelete(user._id).catch(() => {});
+    throw new ApiError(
+      503,
+      "Unable to send verification email. Please try again."
+    );
+  }
 
   const createdUser = await User.findById(user._id).select(
     "-password -refreshToken -emailVerificationToken -emailVerificationExpiry -forgotPasswordToken -forgotPasswordExpiry"
@@ -167,7 +280,8 @@ const loginUser = asyncHandler(async (req, res) => {
   const user = await User.findOne({ $or: query });
 
   if (!user) {
-    throw new ApiError(404, "User does not exist");
+    await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+    throw new ApiError(401, "Invalid user credentials");
   }
 
   const isPasswordValid = await user.isPasswordCorrect(password);
@@ -190,12 +304,24 @@ const loginUser = asyncHandler(async (req, res) => {
     "-password -refreshToken -emailVerificationToken -emailVerificationExpiry -forgotPasswordToken -forgotPasswordExpiry"
   );
 
-  const cookieOptions = getCookieOptions();
+  const accessCookieOptions = getCookieOptions({
+    maxAge: parseDurationToMs(
+      process.env.ACCESS_TOKEN_EXPIRY,
+      DEFAULT_ACCESS_COOKIE_MAX_AGE_MS
+    ),
+  });
+  const refreshCookieOptions = getCookieOptions({
+    isRefresh: true,
+    maxAge: parseDurationToMs(
+      process.env.REFRESH_TOKEN_EXPIRY,
+      DEFAULT_REFRESH_COOKIE_MAX_AGE_MS
+    ),
+  });
 
   return res
     .status(200)
-    .cookie("accessToken", accessToken, cookieOptions)
-    .cookie("refreshToken", refreshToken, cookieOptions)
+    .cookie("accessToken", accessToken, accessCookieOptions)
+    .cookie("refreshToken", refreshToken, refreshCookieOptions)
     .json(
       new ApiResponse(
         200,
@@ -212,16 +338,20 @@ const loginUser = asyncHandler(async (req, res) => {
 const logoutUser = asyncHandler(async (req, res) => {
   await User.findByIdAndUpdate(
     req.user._id,
-    { $set: { refreshToken: "" } },
+    {
+      $set: { refreshToken: "" },
+      $inc: { tokenVersion: 1 },
+    },
     { new: true }
   );
 
-  const cookieOptions = getCookieOptions();
+  const accessCookieOptions = getCookieOptions();
+  const refreshCookieOptions = getCookieOptions({ isRefresh: true });
 
   return res
     .status(200)
-    .clearCookie("accessToken", cookieOptions)
-    .clearCookie("refreshToken", cookieOptions)
+    .clearCookie("accessToken", accessCookieOptions)
+    .clearCookie("refreshToken", refreshCookieOptions)
     .json(new ApiResponse(200, {}, "User logged out successfully"));
 });
 
@@ -271,9 +401,10 @@ const verifyEmail = asyncHandler(async (req, res) => {
 });
 
 const resendEmailVerification = asyncHandler(async (req, res) => {
+  const isAuthenticated = Boolean(req.user?._id);
   let user = null;
 
-  if (req.user?._id) {
+  if (isAuthenticated) {
     user = await User.findById(req.user._id);
   } else if (typeof req.body?.email === "string" && req.body.email.trim()) {
     user = await User.findOne({
@@ -284,12 +415,49 @@ const resendEmailVerification = asyncHandler(async (req, res) => {
   }
 
   if (!user) {
+    if (!isAuthenticated) {
+      return res
+        .status(200)
+        .json(
+          new ApiResponse(
+            200,
+            {},
+            "If an unverified account with that email exists, a verification email has been sent."
+          )
+        );
+    }
     throw new ApiError(404, "User does not exist");
   }
 
   if (user.isEmailVerified) {
+    if (!isAuthenticated) {
+      return res
+        .status(200)
+        .json(
+          new ApiResponse(
+            200,
+            {},
+            "If an unverified account with that email exists, a verification email has been sent."
+          )
+        );
+    }
     throw new ApiError(409, "Email is already verified");
   }
+
+  if (isWithinTokenCooldown(user.emailVerificationExpiry)) {
+    throw new ApiError(
+      429,
+      "Please wait before requesting another verification email"
+    );
+  }
+
+  const verificationBaseUrl = getTrustedRedirectBaseUrl(
+    "EMAIL_VERIFICATION_REDIRECT_URL",
+    "/verify-email"
+  );
+
+  const previousVerificationToken = user.emailVerificationToken;
+  const previousVerificationExpiry = user.emailVerificationExpiry;
 
   const { unHashedToken, hashedToken, tokenExpiry } =
     user.generateTemporaryToken();
@@ -298,23 +466,34 @@ const resendEmailVerification = asyncHandler(async (req, res) => {
   user.emailVerificationExpiry = tokenExpiry;
   await user.save({ validateBeforeSave: false });
 
-  const verificationBaseUrl =
-    process.env.EMAIL_VERIFICATION_REDIRECT_URL ||
-    `${req.protocol}://${req.get("host")}/api/v1/auth/verify-email`;
-
-  await sendEmail({
-    email: user.email,
-    subject: "Please verify your email",
-    mailgenContent: emailVerificationMailgenContent(
-      user.username,
-      `${verificationBaseUrl}/${unHashedToken}`
-    ),
-  });
+  try {
+    await enqueueEmailJob({
+      type: EMAIL_JOB_TYPES.EMAIL_VERIFICATION,
+      email: user.email,
+      subject: "Please verify your email",
+      username: user.username,
+      verificationUrl: `${verificationBaseUrl}/${unHashedToken}`,
+    });
+  } catch {
+    user.emailVerificationToken = previousVerificationToken;
+    user.emailVerificationExpiry = previousVerificationExpiry;
+    await user.save({ validateBeforeSave: false }).catch(() => {});
+    throw new ApiError(
+      503,
+      "Unable to send verification email. Please try again."
+    );
+  }
 
   return res
     .status(200)
     .json(
-      new ApiResponse(200, {}, "Verification email has been resent to your inbox")
+      new ApiResponse(
+        200,
+        {},
+        isAuthenticated
+          ? "Verification email has been resent to your inbox"
+          : "If an unverified account with that email exists, a verification email has been sent."
+      )
     );
 });
 
@@ -329,12 +508,33 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
   try {
     const decodedToken = jwt.verify(
       incomingRefreshToken,
-      process.env.REFRESH_TOKEN_SECRET
+      process.env.REFRESH_TOKEN_SECRET,
+      getJwtVerifyOptions()
     );
 
-    const user = await User.findById(decodedToken?._id);
+    if (
+      decodedToken?.tokenType !== "refresh" ||
+      typeof decodedToken?._id !== "string" ||
+      !mongoose.Types.ObjectId.isValid(decodedToken._id) ||
+      typeof decodedToken?.tokenVersion !== "number"
+    ) {
+      throw new ApiError(401, "Invalid refresh token");
+    }
+
+    const user = await User.findById(decodedToken._id);
     if (!user) {
       throw new ApiError(401, "Invalid refresh token");
+    }
+
+    if (!user.isEmailVerified) {
+      throw new ApiError(
+        403,
+        "Please verify your email address before refreshing session"
+      );
+    }
+
+    if (decodedToken.tokenVersion !== (user.tokenVersion ?? 0)) {
+      throw new ApiError(401, "Refresh token is expired or used");
     }
 
     if (!isValidRefreshTokenHash(incomingRefreshToken, user.refreshToken)) {
@@ -344,12 +544,24 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     const { accessToken, refreshToken: newRefreshToken } =
       await generateAccessAndRefreshTokens(user._id);
 
-    const cookieOptions = getCookieOptions();
+    const accessCookieOptions = getCookieOptions({
+      maxAge: parseDurationToMs(
+        process.env.ACCESS_TOKEN_EXPIRY,
+        DEFAULT_ACCESS_COOKIE_MAX_AGE_MS
+      ),
+    });
+    const refreshCookieOptions = getCookieOptions({
+      isRefresh: true,
+      maxAge: parseDurationToMs(
+        process.env.REFRESH_TOKEN_EXPIRY,
+        DEFAULT_REFRESH_COOKIE_MAX_AGE_MS
+      ),
+    });
 
     return res
       .status(200)
-      .cookie("accessToken", accessToken, cookieOptions)
-      .cookie("refreshToken", newRefreshToken, cookieOptions)
+      .cookie("accessToken", accessToken, accessCookieOptions)
+      .cookie("refreshToken", newRefreshToken, refreshCookieOptions)
       .json(
         new ApiResponse(
           200,
@@ -361,17 +573,35 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     if (error instanceof ApiError) {
       throw error;
     }
-    throw new ApiError(401, error?.message || "Invalid refresh token");
+    throw new ApiError(401, "Invalid refresh token");
   }
 });
 
 const forgotPasswordRequest = asyncHandler(async (req, res) => {
   const { email } = req.body;
+  const genericResponseMessage =
+    "If an account with that email exists, password reset instructions have been sent to your email.";
 
   const user = await User.findOne({ email: email.toLowerCase() });
   if (!user) {
-    throw new ApiError(404, "User with this email does not exist");
+    return res
+      .status(200)
+      .json(new ApiResponse(200, {}, genericResponseMessage));
   }
+
+  if (isWithinTokenCooldown(user.forgotPasswordExpiry)) {
+    return res
+      .status(200)
+      .json(new ApiResponse(200, {}, genericResponseMessage));
+  }
+
+  const resetBaseUrl = getTrustedRedirectBaseUrl(
+    "FORGOT_PASSWORD_REDIRECT_URL",
+    "/reset-password"
+  );
+
+  const previousResetToken = user.forgotPasswordToken;
+  const previousResetExpiry = user.forgotPasswordExpiry;
 
   const { unHashedToken, hashedToken, tokenExpiry } =
     user.generateTemporaryToken();
@@ -380,28 +610,27 @@ const forgotPasswordRequest = asyncHandler(async (req, res) => {
   user.forgotPasswordExpiry = tokenExpiry;
   await user.save({ validateBeforeSave: false });
 
-  const resetBaseUrl =
-    process.env.FORGOT_PASSWORD_REDIRECT_URL ||
-    `${req.protocol}://${req.get("host")}/api/v1/auth/reset-password`;
-
-  await sendEmail({
-    email: user.email,
-    subject: "Password reset request",
-    mailgenContent: forgotPasswordMailgenContent(
-      user.username,
-      `${resetBaseUrl}/${unHashedToken}`
-    ),
-  });
+  try {
+    await enqueueEmailJob({
+      type: EMAIL_JOB_TYPES.FORGOT_PASSWORD,
+      email: user.email,
+      subject: "Password reset request",
+      username: user.username,
+      resetUrl: `${resetBaseUrl}/${unHashedToken}`,
+    });
+  } catch {
+    user.forgotPasswordToken = previousResetToken;
+    user.forgotPasswordExpiry = previousResetExpiry;
+    await user.save({ validateBeforeSave: false }).catch(() => {});
+    throw new ApiError(
+      503,
+      "Unable to send password reset email. Please try again."
+    );
+  }
 
   return res
     .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        {},
-        "Password reset instructions have been sent to your email"
-      )
-    );
+    .json(new ApiResponse(200, {}, genericResponseMessage));
 });
 
 const resetForgotPassword = asyncHandler(async (req, res) => {
@@ -426,10 +655,14 @@ const resetForgotPassword = asyncHandler(async (req, res) => {
   user.forgotPasswordExpiry = undefined;
   user.password = newPassword;
   user.refreshToken = "";
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.passwordChangedAt = new Date();
   await user.save({ validateBeforeSave: false });
 
   return res
     .status(200)
+    .clearCookie("accessToken", getCookieOptions())
+    .clearCookie("refreshToken", getCookieOptions({ isRefresh: true }))
     .json(new ApiResponse(200, {}, "Password reset successfully"));
 });
 
@@ -445,10 +678,14 @@ const changeCurrentPassword = asyncHandler(async (req, res) => {
 
   user.password = newPassword;
   user.refreshToken = "";
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.passwordChangedAt = new Date();
   await user.save({ validateBeforeSave: false });
 
   return res
     .status(200)
+    .clearCookie("accessToken", getCookieOptions())
+    .clearCookie("refreshToken", getCookieOptions({ isRefresh: true }))
     .json(new ApiResponse(200, {}, "Password changed successfully"));
 });
 

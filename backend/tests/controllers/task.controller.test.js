@@ -5,10 +5,13 @@ import mongoose from "mongoose";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/models/project.models.js", () => ({
-  Project: { findById: vi.fn() },
+  Project: { findById: vi.fn(), findByIdAndUpdate: vi.fn() },
 }));
 vi.mock("../../src/models/projectmember.models.js", () => ({
-  ProjectMember: { findOne: vi.fn() },
+  ProjectMember: { findOne: vi.fn(), find: vi.fn() },
+}));
+vi.mock("../../src/models/user.models.js", () => ({
+  User: { find: vi.fn() },
 }));
 vi.mock("../../src/models/task.models.js", () => ({
   Task: {
@@ -17,7 +20,9 @@ vi.mock("../../src/models/task.models.js", () => ({
     create: vi.fn(),
     aggregate: vi.fn(),
     findOne: vi.fn(),
+    findOneAndUpdate: vi.fn(),
     findOneAndDelete: vi.fn(),
+    bulkWrite: vi.fn(),
   },
 }));
 vi.mock("../../src/models/subtask.models.js", () => ({
@@ -26,7 +31,62 @@ vi.mock("../../src/models/subtask.models.js", () => ({
     create: vi.fn(),
     findById: vi.fn(),
     findByIdAndDelete: vi.fn(),
+    aggregate: vi.fn().mockResolvedValue([]),
   },
+}));
+vi.mock("../../src/models/issue-comment.models.js", () => ({
+  IssueComment: {
+    aggregate: vi.fn().mockResolvedValue([]),
+    countDocuments: vi.fn().mockResolvedValue(0),
+    find: vi.fn(),
+    findById: vi.fn(),
+    create: vi.fn(),
+    findOne: vi.fn(),
+    findByIdAndDelete: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+vi.mock("../../src/models/issue-activity.models.js", () => ({
+  IssueActivity: {
+    create: vi.fn().mockResolvedValue({}),
+    countDocuments: vi.fn(),
+    find: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+vi.mock("../../src/models/issue-link.models.js", () => ({
+  IssueLink: {
+    find: vi.fn(),
+    findOne: vi.fn(),
+    create: vi.fn(),
+    findOneAndDelete: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+vi.mock("../../src/models/worklog.models.js", () => ({
+  Worklog: {
+    find: vi.fn(),
+    findById: vi.fn(),
+    create: vi.fn(),
+    findOne: vi.fn(),
+    findByIdAndDelete: vi.fn(),
+    deleteMany: vi.fn().mockResolvedValue({}),
+  },
+}));
+vi.mock("../../src/models/sprint.models.js", () => ({
+  Sprint: { findOne: vi.fn() },
+}));
+vi.mock("../../src/models/notification.models.js", () => ({
+  Notification: { deleteMany: vi.fn().mockResolvedValue({}) },
+  NotificationTypeEnum: {
+    ASSIGNED: "assigned",
+    MENTIONED: "mentioned",
+    COMMENTED: "commented",
+    STATUS_CHANGED: "status_changed",
+  },
+}));
+vi.mock("../../src/utils/notifications.js", () => ({
+  dispatchNotifications: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("../../src/utils/storage.js", async () => {
   const actual = await vi.importActual("../../src/utils/storage.js");
@@ -34,6 +94,7 @@ vi.mock("../../src/utils/storage.js", async () => {
     ...actual,
     deleteFilesFromDisk: vi.fn().mockResolvedValue(undefined),
     cleanupRequestFilesSync: vi.fn(),
+    getSignedAttachmentDownloadUrl: vi.fn(),
   };
 });
 
@@ -41,9 +102,13 @@ import { Project } from "../../src/models/project.models.js";
 import { ProjectMember } from "../../src/models/projectmember.models.js";
 import { Task } from "../../src/models/task.models.js";
 import { SubTask } from "../../src/models/subtask.models.js";
+import { IssueComment } from "../../src/models/issue-comment.models.js";
+import { IssueActivity } from "../../src/models/issue-activity.models.js";
+import { IssueLink } from "../../src/models/issue-link.models.js";
 import {
   cleanupRequestFilesSync,
   deleteFilesFromDisk,
+  getSignedAttachmentDownloadUrl,
 } from "../../src/utils/storage.js";
 import {
   createSubTask,
@@ -66,6 +131,7 @@ function createMockRes() {
     json: vi.fn(),
     setHeader: vi.fn(),
     sendFile: vi.fn(),
+    redirect: vi.fn(),
   };
   res.status.mockReturnValue(res);
   res.json.mockReturnValue(res);
@@ -82,10 +148,17 @@ describe("task and subtask controllers", () => {
     expect(next.mock.calls[0][0].statusCode).toBe(404);
 
     const tasks = [{ _id: oid(), title: "Task 1" }];
-    const limitMock = vi.fn().mockResolvedValueOnce(tasks);
+    const leanMock = vi.fn().mockResolvedValueOnce(tasks);
+    const limitMock = vi.fn(() => ({ lean: leanMock }));
     const skipMock = vi.fn(() => ({ limit: limitMock }));
     const sortMock = vi.fn(() => ({ skip: skipMock }));
-    const pop2Mock = vi.fn(() => ({ sort: sortMock }));
+    const pop8Mock = vi.fn(() => ({ sort: sortMock }));
+    const pop7Mock = vi.fn(() => ({ populate: pop8Mock }));
+    const pop6Mock = vi.fn(() => ({ populate: pop7Mock }));
+    const pop5Mock = vi.fn(() => ({ populate: pop6Mock }));
+    const pop4Mock = vi.fn(() => ({ populate: pop5Mock }));
+    const pop3Mock = vi.fn(() => ({ populate: pop4Mock }));
+    const pop2Mock = vi.fn(() => ({ populate: pop3Mock }));
     const pop1Mock = vi.fn(() => ({ populate: pop2Mock }));
     Project.findById.mockResolvedValueOnce({ _id: projectId });
     Task.countDocuments.mockResolvedValueOnce(25);
@@ -103,7 +176,14 @@ describe("task and subtask controllers", () => {
     expect(skipMock).toHaveBeenCalledWith(10);
     expect(limitMock).toHaveBeenCalledWith(10);
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json.mock.calls[0][0].data).toEqual(tasks);
+    expect(res.json.mock.calls[0][0].data).toEqual([
+      {
+        ...tasks[0],
+        commentCount: 0,
+        subtaskCount: 0,
+        completedSubtaskCount: 0,
+      },
+    ]);
     expect(res.json.mock.calls[0][0].pagination).toEqual({
       page: 2,
       limit: 10,
@@ -132,8 +212,14 @@ describe("task and subtask controllers", () => {
     expect(next.mock.calls[0][0].statusCode).toBe(404);
     expect(cleanupRequestFilesSync).toHaveBeenCalledWith(req404);
 
-    const created = { _id: oid(), title: "Build UI" };
-    Project.findById.mockResolvedValueOnce({ _id: projectId });
+    const created = { _id: oid(), title: "Build UI", issueKey: "UI-1" };
+    Project.findById.mockResolvedValueOnce({ _id: projectId, key: "UI" });
+    ProjectMember.findOne.mockResolvedValueOnce({ role: "member" });
+    Project.findByIdAndUpdate.mockResolvedValueOnce({
+      _id: projectId,
+      key: "UI",
+      issueSequence: 1,
+    });
     Task.create.mockResolvedValueOnce(created);
 
     const res = createMockRes();
@@ -169,6 +255,21 @@ describe("task and subtask controllers", () => {
       })
     );
     expect(res.status).toHaveBeenCalledWith(201);
+
+    // Reject assigning task to non-member of project and clean up files
+    Project.findById.mockResolvedValueOnce({ _id: projectId });
+    ProjectMember.findOne.mockResolvedValueOnce(null);
+    const nextNonMember = vi.fn();
+    const reqNonMember = {
+      params: { projectId },
+      body: { title: "Cross Project", assignedTo: oid() },
+      user: { _id: userId },
+      files: [{ path: "/tmp/nonmember.txt" }],
+    };
+    createTask(reqNonMember, createMockRes(), nextNonMember);
+    await flushAsync();
+    expect(nextNonMember.mock.calls[0][0].statusCode).toBe(400);
+    expect(cleanupRequestFilesSync).toHaveBeenCalledWith(reqNonMember);
   });
 
   it("getTaskById validates taskId (400), handles missing task (404), and returns aggregated task (200)", async () => {
@@ -180,6 +281,13 @@ describe("task and subtask controllers", () => {
 
     const taskId = oid();
     Task.aggregate.mockResolvedValueOnce([]);
+    IssueLink.find.mockReturnValueOnce({
+      populate: vi.fn().mockReturnValueOnce({
+        populate: vi.fn().mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValueOnce([]),
+        }),
+      }),
+    });
     const next404 = vi.fn();
     getTaskById({ params: { projectId, taskId } }, createMockRes(), next404);
     await flushAsync();
@@ -187,11 +295,22 @@ describe("task and subtask controllers", () => {
 
     const aggTask = { _id: taskId, title: "Inspect logs", subtasks: [] };
     Task.aggregate.mockResolvedValueOnce([aggTask]);
+    IssueLink.find.mockReturnValueOnce({
+      populate: vi.fn().mockReturnValueOnce({
+        populate: vi.fn().mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValueOnce([]),
+        }),
+      }),
+    });
     const res = createMockRes();
     getTaskById({ params: { projectId, taskId } }, res, vi.fn());
     await flushAsync();
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json.mock.calls[0][0].data).toEqual(aggTask);
+    expect(res.json.mock.calls[0][0].data).toEqual({
+      ...aggTask,
+      links: [],
+      commentCount: 0,
+    });
   });
 
   it("updateTask supports partial updates, unassigning empty assignedTo, and appending attachments", async () => {
@@ -207,6 +326,7 @@ describe("task and subtask controllers", () => {
     await flushAsync();
     expect(nextBad.mock.calls[0][0].statusCode).toBe(400);
 
+    Project.findById.mockResolvedValueOnce(null);
     Task.findOne.mockResolvedValueOnce(null);
     const next404 = vi.fn();
     updateTask({ params: { projectId, taskId }, body: {} }, createMockRes(), next404);
@@ -222,11 +342,13 @@ describe("task and subtask controllers", () => {
       attachments: [{ url: "existing.png", mimetype: "image/png", size: 100 }],
       save: vi.fn().mockResolvedValueOnce(undefined),
     };
+    Project.findById.mockResolvedValueOnce({ _id: projectId });
     Task.findOne.mockResolvedValueOnce(taskDoc);
     const res = createMockRes();
     updateTask(
       {
         params: { projectId, taskId },
+        user: { _id: oid() },
         body: { title: "Updated", status: "done", assignedTo: "" },
         files: [{ filename: "added.png", mimetype: "image/png", size: 512 }],
         protocol: "https",
@@ -271,11 +393,19 @@ describe("task and subtask controllers", () => {
     };
     Task.findOneAndDelete.mockResolvedValueOnce(deleted);
     SubTask.deleteMany.mockResolvedValueOnce({});
+    IssueComment.deleteMany.mockResolvedValueOnce({});
+    IssueActivity.deleteMany.mockResolvedValueOnce({});
+    IssueLink.deleteMany.mockResolvedValueOnce({});
     const res = createMockRes();
     deleteTask({ params: { projectId, taskId } }, res, vi.fn());
     await flushAsync();
 
     expect(SubTask.deleteMany).toHaveBeenCalledWith({ task: deleted._id });
+    expect(IssueComment.deleteMany).toHaveBeenCalledWith({ task: deleted._id });
+    expect(IssueActivity.deleteMany).toHaveBeenCalledWith({ task: deleted._id });
+    expect(IssueLink.deleteMany).toHaveBeenCalledWith({
+      $or: [{ sourceTask: deleted._id }, { targetTask: deleted._id }],
+    });
     expect(deleteFilesFromDisk).toHaveBeenCalledWith([
       `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
     ]);
@@ -329,7 +459,9 @@ describe("task and subtask controllers", () => {
       Project.findById.mockResolvedValueOnce({ _id: projectId });
       ProjectMember.findOne.mockResolvedValueOnce({ role: "member" });
       Task.find.mockReturnValueOnce({
-        select: vi.fn().mockResolvedValueOnce([]),
+        select: vi.fn(() => ({
+          lean: vi.fn().mockResolvedValueOnce([]),
+        })),
       });
       const nextNotInTasks = vi.fn();
       getTaskAttachment(
@@ -348,16 +480,18 @@ describe("task and subtask controllers", () => {
         Project.findById.mockResolvedValueOnce({ _id: projectId });
         ProjectMember.findOne.mockResolvedValueOnce({ role: "member" });
         Task.find.mockReturnValueOnce({
-          select: vi.fn().mockResolvedValueOnce([
-            {
-              attachments: [
-                {
-                  url: `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
-                  mimetype: "application/pdf",
-                },
-              ],
-            },
-          ]),
+          select: vi.fn(() => ({
+            lean: vi.fn().mockResolvedValueOnce([
+              {
+                attachments: [
+                  {
+                    url: `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
+                    mimetype: "application/pdf",
+                  },
+                ],
+              },
+            ]),
+          })),
         });
         const nextMissingDisk = vi.fn();
         getTaskAttachment(
@@ -374,16 +508,18 @@ describe("task and subtask controllers", () => {
         Project.findById.mockResolvedValueOnce({ _id: projectId });
         ProjectMember.findOne.mockResolvedValueOnce({ role: "member" });
         Task.find.mockReturnValueOnce({
-          select: vi.fn().mockResolvedValueOnce([
-            {
-              attachments: [
-                {
-                  url: `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
-                  mimetype: "application/pdf",
-                },
-              ],
-            },
-          ]),
+          select: vi.fn(() => ({
+            lean: vi.fn().mockResolvedValueOnce([
+              {
+                attachments: [
+                  {
+                    url: `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
+                    mimetype: "application/pdf",
+                  },
+                ],
+              },
+            ]),
+          })),
         });
         const res = createMockRes();
         getTaskAttachment(
@@ -404,6 +540,66 @@ describe("task and subtask controllers", () => {
         expect(res.sendFile).toHaveBeenCalledWith(diskPath);
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("redirects (302) to short-lived signed S3 URL after membership check when object storage is enabled", async () => {
+      const projectId = oid();
+      const userId = oid();
+      process.env.STORAGE_DRIVER = "s3";
+      process.env.S3_BUCKET = "projectcamp-attachments";
+
+      try {
+        Project.findById.mockResolvedValueOnce({ _id: projectId });
+        ProjectMember.findOne.mockResolvedValueOnce({ role: "member" });
+        Task.find.mockReturnValueOnce({
+          select: vi.fn(() => ({
+            lean: vi.fn().mockResolvedValueOnce([
+              {
+                attachments: [
+                  {
+                    url: `/api/v1/tasks/${projectId}/attachments/123-spec.pdf`,
+                    key: `tasks/${projectId}/123-spec.pdf`,
+                    mimetype: "application/pdf",
+                  },
+                ],
+              },
+            ]),
+          })),
+        });
+        getSignedAttachmentDownloadUrl.mockResolvedValueOnce(
+          "https://s3.example.com/signed-url"
+        );
+
+        const res = createMockRes();
+        getTaskAttachment(
+          { params: { projectId, filename: "123-spec.pdf" }, user: { _id: userId } },
+          res,
+          vi.fn()
+        );
+        await flushAsync();
+
+        expect(getSignedAttachmentDownloadUrl).toHaveBeenCalledWith({
+          key: `tasks/${projectId}/123-spec.pdf`,
+          filename: "123-spec.pdf",
+          mimetype: "application/pdf",
+        });
+        expect(res.setHeader).toHaveBeenCalledWith(
+          "Cache-Control",
+          "private, no-store"
+        );
+        expect(res.setHeader).toHaveBeenCalledWith(
+          "X-Content-Type-Options",
+          "nosniff"
+        );
+        expect(res.redirect).toHaveBeenCalledWith(
+          302,
+          "https://s3.example.com/signed-url"
+        );
+        expect(res.sendFile).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.STORAGE_DRIVER;
+        delete process.env.S3_BUCKET;
       }
     });
   });
@@ -477,7 +673,7 @@ describe("task and subtask controllers", () => {
       expect(nextWrongProj.mock.calls[0][0].statusCode).toBe(404);
     });
 
-    it("forbids member from editing subtask title (403) while allowing isCompleted toggle (200)", async () => {
+    it("allows member to update subtask title and isCompleted toggle (200)", async () => {
       const projectId = oid();
       const subTaskId = oid();
       const subTaskDoc = {
@@ -491,18 +687,19 @@ describe("task and subtask controllers", () => {
       SubTask.findById.mockReturnValueOnce({
         populate: vi.fn().mockResolvedValueOnce(subTaskDoc),
       });
-      const next403 = vi.fn();
+      const resRename = createMockRes();
       updateSubTask(
         {
           params: { projectId, subTaskId },
           body: { title: "Renamed" },
           user: { role: "member" },
         },
-        createMockRes(),
-        next403
+        resRename,
+        vi.fn()
       );
       await flushAsync();
-      expect(next403.mock.calls[0][0].statusCode).toBe(403);
+      expect(subTaskDoc.title).toBe("Renamed");
+      expect(resRename.status).toHaveBeenCalledWith(200);
 
       SubTask.findById.mockReturnValueOnce({
         populate: vi.fn().mockResolvedValueOnce(subTaskDoc),

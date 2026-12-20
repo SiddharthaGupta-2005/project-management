@@ -46,7 +46,8 @@ describe("note controllers", () => {
     expect(next.mock.calls[0][0].statusCode).toBe(404);
 
     const notes = [{ _id: oid(), content: "Architecture spec" }];
-    const limitMock = vi.fn().mockResolvedValueOnce(notes);
+    const leanMock = vi.fn().mockResolvedValueOnce(notes);
+    const limitMock = vi.fn(() => ({ lean: leanMock }));
     const skipMock = vi.fn(() => ({ limit: limitMock }));
     const sortMock = vi.fn(() => ({ skip: skipMock }));
     Project.findById.mockResolvedValueOnce({ _id: projectId });
@@ -87,7 +88,9 @@ describe("note controllers", () => {
 
     const noteId = oid();
     ProjectNote.findOne.mockReturnValueOnce({
-      populate: vi.fn().mockResolvedValueOnce(null),
+      populate: vi.fn(() => ({
+        lean: vi.fn().mockResolvedValueOnce(null),
+      })),
     });
     const next404 = vi.fn();
     getNoteById({ params: { projectId, noteId } }, createMockRes(), next404);
@@ -96,7 +99,9 @@ describe("note controllers", () => {
 
     const note = { _id: noteId, content: "Checklist" };
     ProjectNote.findOne.mockReturnValueOnce({
-      populate: vi.fn().mockResolvedValueOnce(note),
+      populate: vi.fn(() => ({
+        lean: vi.fn().mockResolvedValueOnce(note),
+      })),
     });
     const res = createMockRes();
     getNoteById({ params: { projectId, noteId } }, res, vi.fn());

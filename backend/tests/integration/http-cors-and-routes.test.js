@@ -83,10 +83,7 @@ describe("Express HTTP wiring, CORS, cookies, and middleware order", () => {
       .get("/api/v1/healthcheck/")
       .set("Origin", "https://evil.example.com");
     expect(blockedRes.status).toBe(200);
-    // Default app fallback passes a single string origin so CORS pins to http://localhost:5173
-    expect(blockedRes.headers["access-control-allow-origin"]).toBe(
-      "http://localhost:5173"
-    );
+    expect(blockedRes.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
   it("serializes HttpOnly SameSite=Lax cookies over HTTP and authenticates via cookie or Bearer header", async () => {

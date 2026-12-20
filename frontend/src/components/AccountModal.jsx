@@ -4,7 +4,7 @@ import { ThemePicker } from "./ThemePicker.jsx";
 import { Modal } from "./Modal.jsx";
 
 export function AccountModal({ onClose }) {
-  const { user, api, notify } = useAuth();
+  const { user, api, notify, isDemo, clearLocalSession } = useAuth();
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
@@ -15,9 +15,17 @@ export function AccountModal({ onClose }) {
     setSaving(true);
     try {
       await api.changePassword({ oldPassword, newPassword });
-      notify("Password updated successfully", "success");
       setOldPassword("");
       setNewPassword("");
+      if (!isDemo) {
+        onClose();
+        clearLocalSession(
+          "Password updated. Please sign in with your new password.",
+          "success"
+        );
+        return;
+      }
+      notify("Password updated successfully", "success");
     } catch (err) {
       notify(err.message, "error");
     } finally {

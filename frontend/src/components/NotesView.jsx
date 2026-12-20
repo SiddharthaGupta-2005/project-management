@@ -5,7 +5,15 @@ import { formatDate, getInitials } from "../utils/format.js";
 import { EditIcon, PlusIcon, TrashIcon } from "./Icons.jsx";
 import { Modal } from "./Modal.jsx";
 
-export function NotesView({ projectId, role, notes, onRefresh }) {
+export function NotesView({
+  projectId,
+  role,
+  notes,
+  onRefresh,
+  pagination,
+  loadingMore,
+  onLoadMore,
+}) {
   const { api, notify } = useAuth();
   const [editingNote, setEditingNote] = useState(null);
   const [showModal, setShowModal] = useState(false);
@@ -142,6 +150,21 @@ export function NotesView({ projectId, role, notes, onRefresh }) {
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {pagination?.hasNextPage && onLoadMore && (
+        <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onLoadMore}
+            disabled={loadingMore}
+          >
+            {loadingMore
+              ? "Loading..."
+              : `Load more notes (${notes.length} of ${pagination.total})`}
+          </button>
         </div>
       )}
 

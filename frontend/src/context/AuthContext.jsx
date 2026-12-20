@@ -78,6 +78,22 @@ export function AuthProvider({ children }) {
     return res;
   };
 
+  const clearLocalSession = useCallback(
+    (message = "", type = "info") => {
+      if (!isDemo) {
+        clearStoredTokens();
+      } else {
+        resetDemoState();
+      }
+      setIsDemo(false);
+      setUser(null);
+      if (message) {
+        notify(message, type);
+      }
+    },
+    [isDemo, notify]
+  );
+
   const logout = async () => {
     if (!isDemo) {
       try {
@@ -111,6 +127,7 @@ export function AuthProvider({ children }) {
     login,
     register,
     logout,
+    clearLocalSession,
     enterDemoMode,
     toasts,
     notify,

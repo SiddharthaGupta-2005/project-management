@@ -10,11 +10,19 @@ class ApiResponse {
   }
 }
 
+const MAX_PAGINATION_PAGE = 10000;
+const MAX_PAGINATION_LIMIT = 100;
+
 const parsePagination = (query = {}) => {
-  const page = Math.max(1, Number.parseInt(query?.page, 10) || 1);
+  const parsedPage = Number.parseInt(query?.page, 10);
+  const page = Math.min(
+    MAX_PAGINATION_PAGE,
+    Math.max(1, Number.isFinite(parsedPage) ? parsedPage : 1)
+  );
+  const parsedLimit = Number.parseInt(query?.limit, 10);
   const limit = Math.min(
-    100,
-    Math.max(1, Number.parseInt(query?.limit, 10) || 50)
+    MAX_PAGINATION_LIMIT,
+    Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 50)
   );
   const skip = (page - 1) * limit;
   return { page, limit, skip };

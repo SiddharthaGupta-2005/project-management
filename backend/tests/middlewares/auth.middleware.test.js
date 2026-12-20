@@ -25,13 +25,34 @@ import { ApiError } from "../../src/utils/api-error.js";
 
 const flushAsync = () => new Promise((r) => setTimeout(r, 0));
 
+const signTestAccessToken = (payload, secret = process.env.ACCESS_TOKEN_SECRET) =>
+  jwt.sign(
+    {
+      tokenVersion: 0,
+      tokenType: "access",
+      ...payload,
+    },
+    secret,
+    {
+      algorithm: "HS256",
+      issuer: "project-camp-api",
+      audience: "project-camp-client",
+    }
+  );
+
 describe("auth middleware", () => {
   describe("verifyJWT", () => {
     it("authenticates user from accessToken cookie and strips sensitive fields", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
-      const token = jwt.sign({ _id: userId }, process.env.ACCESS_TOKEN_SECRET);
-      const safeUser = { _id: userId, username: "ananya", email: "a@test.com" };
-      const selectMock = vi.fn().mockResolvedValueOnce(safeUser);
+      const token = signTestAccessToken({ _id: userId });
+      const safeUser = {
+        _id: userId,
+        username: "ananya",
+        email: "a@test.com",
+        tokenVersion: 0,
+      };
+      const leanMock = vi.fn().mockResolvedValueOnce(safeUser);
+      const selectMock = vi.fn(() => ({ lean: leanMock }));
       User.findById.mockReturnValueOnce({ select: selectMock });
 
       const req = {
@@ -53,10 +74,12 @@ describe("auth middleware", () => {
 
     it("authenticates user from Authorization Bearer header when cookie is absent", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
-      const token = jwt.sign({ _id: userId }, process.env.ACCESS_TOKEN_SECRET);
-      const safeUser = { _id: userId, username: "kabir" };
+      const token = signTestAccessToken({ _id: userId });
+      const safeUser = { _id: userId, username: "kabir", tokenVersion: 0 };
       User.findById.mockReturnValueOnce({
-        select: vi.fn().mockResolvedValueOnce(safeUser),
+        select: vi.fn(() => ({
+          lean: vi.fn().mockResolvedValueOnce(safeUser),
+        })),
       });
 
       const req = {
@@ -106,9 +129,11 @@ describe("auth middleware", () => {
 
     it("passes 401 ApiError when decoded user does not exist in DB", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
-      const token = jwt.sign({ _id: userId }, process.env.ACCESS_TOKEN_SECRET);
+      const token = signTestAccessToken({ _id: userId });
       User.findById.mockReturnValueOnce({
-        select: vi.fn().mockResolvedValueOnce(null),
+        select: vi.fn(() => ({
+          lean: vi.fn().mockResolvedValueOnce(null),
+        })),
       });
 
       const req = {
@@ -124,6 +149,47 @@ describe("auth middleware", () => {
       expect(err).toBeInstanceOf(ApiError);
       expect(err.statusCode).toBe(401);
       expect(err.message).toBe("Invalid access token");
+    });
+
+    it("rejects revoked tokenVersion, refresh token used as access token, and raw Authorization without Bearer prefix", async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const staleToken = signTestAccessToken({ _id: userId, tokenVersion: 0 });
+      User.findById.mockReturnValueOnce({
+        select: vi.fn(() => ({
+          lean: vi.fn().mockResolvedValueOnce({ _id: userId, tokenVersion: 1 }),
+        })),
+      });
+
+      const staleNext = vi.fn();
+      verifyJWT(
+        { cookies: { accessToken: staleToken }, header: vi.fn() },
+        {},
+        staleNext
+      );
+      await flushAsync();
+      expect(staleNext.mock.calls[0][0].statusCode).toBe(401);
+
+      const refreshAsAccess = signTestAccessToken({
+        _id: userId,
+        tokenType: "refresh",
+      });
+      const typeNext = vi.fn();
+      verifyJWT(
+        { cookies: { accessToken: refreshAsAccess }, header: vi.fn() },
+        {},
+        typeNext
+      );
+      await flushAsync();
+      expect(typeNext.mock.calls[0][0].statusCode).toBe(401);
+
+      const rawNext = vi.fn();
+      verifyJWT(
+        { cookies: {}, header: vi.fn(() => staleToken) },
+        {},
+        rawNext
+      );
+      await flushAsync();
+      expect(rawNext.mock.calls[0][0].statusCode).toBe(401);
     });
   });
 
@@ -144,10 +210,12 @@ describe("auth middleware", () => {
 
     it("attaches req.user when a valid accessToken is present", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
-      const token = jwt.sign({ _id: userId }, process.env.ACCESS_TOKEN_SECRET);
-      const safeUser = { _id: userId, username: "ananya" };
+      const token = signTestAccessToken({ _id: userId });
+      const safeUser = { _id: userId, username: "ananya", tokenVersion: 0 };
       User.findById.mockReturnValueOnce({
-        select: vi.fn().mockResolvedValueOnce(safeUser),
+        select: vi.fn(() => ({
+          lean: vi.fn().mockResolvedValueOnce(safeUser),
+        })),
       });
 
       const req = {

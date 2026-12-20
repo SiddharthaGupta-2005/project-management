@@ -14,6 +14,7 @@ import { validate } from "../middlewares/validator.middleware.js";
 import {
   createNoteValidator,
   updateNoteValidator,
+  paginationQueryValidator,
 } from "../validators/index.js";
 import { AvailableUserRoles, UserRolesEnum } from "../utils/constants.js";
 
@@ -23,7 +24,12 @@ router.use(verifyJWT);
 
 router
   .route("/:projectId")
-  .get(validateProjectPermission(AvailableUserRoles), getNotes)
+  .get(
+    validateProjectPermission(AvailableUserRoles),
+    paginationQueryValidator(),
+    validate,
+    getNotes
+  )
   .post(
     validateProjectPermission([UserRolesEnum.ADMIN]),
     createNoteValidator(),

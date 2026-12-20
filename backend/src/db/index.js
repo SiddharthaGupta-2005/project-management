@@ -1,15 +1,17 @@
 import mongoose from "mongoose";
 
 const connectDB = async () => {
-  try {
-    const connectionInstance = await mongoose.connect(process.env.MONGODB_URI);
-    console.log(
-      `MongoDB connected! DB Host: ${connectionInstance.connection.host}`
-    );
-  } catch (error) {
-    console.error("MongoDB connection error:", error);
-    process.exit(1);
-  }
+  const maxPoolSize = Number(process.env.MONGO_MAX_POOL_SIZE) || 50;
+  const minPoolSize = Number(process.env.MONGO_MIN_POOL_SIZE) || 5;
+  const connectionInstance = await mongoose.connect(process.env.MONGODB_URI, {
+    maxPoolSize,
+    minPoolSize,
+    serverSelectionTimeoutMS: 5000,
+  });
+  console.log(
+    `MongoDB connected! DB Host: ${connectionInstance.connection.host}`
+  );
+  return connectionInstance;
 };
 
 export default connectDB;

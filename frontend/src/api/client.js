@@ -7,17 +7,52 @@ const TOKEN_STORAGE_KEY = "pc_access_token";
 const REFRESH_STORAGE_KEY = "pc_refresh_token";
 
 function getAuthMode() {
-  return (import.meta.env.VITE_AUTH_MODE || "hybrid").toLowerCase();
+  return (import.meta.env.VITE_AUTH_MODE || "cookie").toLowerCase();
+}
+
+const BLOCKED_EXTERNAL_URL_MSG = "Untrusted or disallowed URL origin";
+
+function getAllowedApiOrigin() {
+  if (/^https?:\/\//i.test(API_BASE)) {
+    return new URL(API_BASE).origin;
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "";
 }
 
 export function resolveApiUrl(url = "") {
   if (!url) return "";
+  if (typeof url !== "string") {
+    throw new Error(BLOCKED_EXTERNAL_URL_MSG);
+  }
+  if (url.startsWith("//")) {
+    throw new Error(BLOCKED_EXTERNAL_URL_MSG);
+  }
   if (url.startsWith("/api/v1/")) {
     return `${API_BASE}${url.slice("/api/v1".length)}`;
   }
   if (url.startsWith("/")) {
     return `${API_BASE}${url}`;
   }
+
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(BLOCKED_EXTERNAL_URL_MSG);
+  }
+
+  const allowedOrigin = getAllowedApiOrigin();
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    !allowedOrigin ||
+    parsed.origin !== allowedOrigin
+  ) {
+    throw new Error(BLOCKED_EXTERNAL_URL_MSG);
+  }
+
   return url;
 }
 
@@ -96,6 +131,21 @@ async function parseErrorResponse(response) {
   return error;
 }
 
+const NO_REFRESH_PATHS = [
+  "/auth/login",
+  "/auth/register",
+  "/auth/logout",
+  "/auth/refresh-token",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/verify-email",
+  "/auth/resend-email-verification",
+];
+
+function shouldSkipTokenRefresh(path) {
+  return NO_REFRESH_PATHS.some((prefix) => path.startsWith(prefix));
+}
+
 export async function apiRequest(
   path,
   { method = "GET", body, isFormData = false, retryOnAuth = true } = {}
@@ -117,7 +167,7 @@ export async function apiRequest(
     body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
   });
 
-  if (response.status === 401 && retryOnAuth && !path.startsWith("/auth/login")) {
+  if (response.status === 401 && retryOnAuth && !shouldSkipTokenRefresh(path)) {
     const refreshed = await attemptTokenRefresh();
     if (refreshed) {
       return apiRequest(path, { method, body, isFormData, retryOnAuth: false });
@@ -151,13 +201,18 @@ export async function fetchAttachmentBlob(
   attachmentUrl,
   { retryOnAuth = true } = {}
 ) {
+  const targetUrl = resolveApiUrl(attachmentUrl);
+  if (!targetUrl) {
+    throw new Error(BLOCKED_EXTERNAL_URL_MSG);
+  }
+
   const { accessToken } = getStoredTokens();
   const headers = {};
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
-  const response = await fetch(resolveApiUrl(attachmentUrl), {
+  const response = await fetch(targetUrl, {
     method: "GET",
     credentials: "include",
     headers,

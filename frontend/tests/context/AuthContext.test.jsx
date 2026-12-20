@@ -1,11 +1,15 @@
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../src/context/AuthContext.jsx";
 import { ToastStack } from "../../src/components/Toast.jsx";
 import { getStoredTokens, setStoredTokens } from "../../src/api/client.js";
 import * as demoData from "../../src/api/demoData.js";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function jsonResponse(status, data) {
   return new Response(JSON.stringify(data), {
@@ -104,6 +108,7 @@ describe("AuthContext", () => {
   });
 
   it("logs in, stores tokens, registers, and logs out even when server logout fails", async () => {
+    vi.stubEnv("VITE_AUTH_MODE", "hybrid");
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (url) => {
       if (url.includes("/auth/current-user") || url.includes("/auth/refresh-token")) {
@@ -164,6 +169,7 @@ describe("AuthContext", () => {
   });
 
   it("enters demo mode and resets demo state cleanly on logout", async () => {
+    vi.stubEnv("VITE_AUTH_MODE", "hybrid");
     const user = userEvent.setup();
     const resetSpy = vi.spyOn(demoData, "resetDemoState");
     setStoredTokens({ accessToken: "existing-token" });

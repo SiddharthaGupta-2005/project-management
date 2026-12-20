@@ -10,6 +10,9 @@ export function Sidebar({
   onNewProject,
   onOpenAccount,
   apiHealth,
+  pagination,
+  loadingMore,
+  onLoadMore,
 }) {
   const { user, isDemo, logout } = useAuth();
 
@@ -76,6 +79,19 @@ export function Sidebar({
                 </button>
               );
             })
+          )}
+          {pagination?.hasNextPage && onLoadMore && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ marginTop: 8, width: "100%" }}
+              onClick={onLoadMore}
+              disabled={loadingMore}
+            >
+              {loadingMore
+                ? "Loading..."
+                : `Load more (${projects.length} of ${pagination.total})`}
+            </button>
           )}
         </nav>
       </div>

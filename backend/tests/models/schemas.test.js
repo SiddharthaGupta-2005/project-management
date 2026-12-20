@@ -38,7 +38,7 @@ describe("Mongoose schemas (in-memory validation)", () => {
     expect(invalidRole.validateSync().errors.role).toBeDefined();
   });
 
-  it("validates Task required fields, status enum, default status, and attachments", () => {
+  it("validates Task required fields, issueType/priority enums, default status, and attachments", () => {
     const valid = new Task({
       title: "  Write docs ",
       project: oid(),
@@ -47,15 +47,20 @@ describe("Mongoose schemas (in-memory validation)", () => {
     expect(valid.validateSync()).toBeUndefined();
     expect(valid.title).toBe("Write docs");
     expect(valid.status).toBe("todo");
+    expect(valid.issueType).toBe("task");
+    expect(valid.priority).toBe("medium");
     expect(valid.attachments).toEqual([]);
 
-    const badStatus = new Task({
+    const badType = new Task({
       title: "Task",
       project: oid(),
       assignedBy: oid(),
-      status: "archived",
+      issueType: "invalid_type",
+      priority: "invalid_priority",
     });
-    expect(badStatus.validateSync().errors.status).toBeDefined();
+    const err = badType.validateSync();
+    expect(err.errors.issueType).toBeDefined();
+    expect(err.errors.priority).toBeDefined();
   });
 
   it("validates SubTask required fields and defaults isCompleted to false", () => {

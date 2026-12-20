@@ -57,6 +57,7 @@ test.describe("E2E: Multi-User Project RBAC, Tasks, Attachments, Subtasks, and C
   test("admin manages project, file upload, task unassignment, and member completes subtask with RBAC restrictions", async ({
     browser,
   }) => {
+    test.setTimeout(90000);
     const adminContext = await browser.newContext();
     const memberContext = await browser.newContext();
     const adminPage = await adminContext.newPage();
@@ -150,7 +151,7 @@ test.describe("E2E: Multi-User Project RBAC, Tasks, Attachments, Subtasks, and C
     expect(legacyStaticRes.status).toBe(404);
 
     await drawer.getByPlaceholder("Add a subtask...").fill("Check member toggle");
-    await drawer.getByRole("button", { name: "Add" }).click();
+    await drawer.getByRole("button", { name: "Add", exact: true }).click();
     await expect(drawer.getByText("Check member toggle")).toBeVisible();
 
     // Unassign task and save -> exercises the fixed updateTaskValidator empty assignedTo bug fix
@@ -165,30 +166,103 @@ test.describe("E2E: Multi-User Project RBAC, Tasks, Attachments, Subtasks, and C
         .getByText("Audit upload pipeline")
     ).toBeVisible();
 
-    // 6. Member logs in -> sees project, note, task, toggles subtask, cannot access Settings/Create controls
+    // 6. Member logs in -> contributor RBAC: can create/edit/transition issues, add subtasks & comments;
+    //    cannot access Settings, Notes create, Sprint management, or DELETE issue (403 / hidden)
     await loginThroughUi(memberPage, "kabir", "Password123");
     await expect(memberPage.getByRole("heading", { name: "E2E Platform" })).toBeVisible();
     await expect(memberPage.getByRole("tab", { name: /Settings/ })).toHaveCount(0);
-    await expect(memberPage.getByRole("button", { name: /New task/ })).toHaveCount(0);
+    await expect(memberPage.getByRole("button", { name: /New task/ })).toBeVisible();
 
     await memberPage.getByRole("tab", { name: /Notes/ }).click();
     await expect(memberPage.getByText("Always verify uploads and RBAC.")).toBeVisible();
     await expect(memberPage.getByRole("button", { name: /New note/ })).toHaveCount(0);
 
+    await memberPage.getByRole("tab", { name: /Backlog/ }).click();
+    await expect(memberPage.getByRole("button", { name: /Create sprint/ })).toHaveCount(0);
+
     await memberPage.getByRole("tab", { name: /Tasks/ }).click();
+
+    // Member creates a new issue
+    await memberPage.getByRole("button", { name: /New task/ }).click();
+    await memberPage.getByLabel("Title").fill("Member contributor issue");
+    await memberPage
+      .getByRole("dialog")
+      .getByRole("button", { name: "Create task" })
+      .click();
+    await expect(memberPage.getByText("Member contributor issue")).toBeVisible();
+
+    // Member opens admin's task, toggles subtask, adds comment, transitions status, and verifies Delete task is hidden
     await memberPage.getByText("Audit upload pipeline").click();
     const memberDrawer = memberPage.locator(".drawer-panel");
-    await expect(memberDrawer.getByText("Unassigned")).toBeVisible();
-    await expect(memberDrawer.getByPlaceholder("Add a subtask...")).toHaveCount(0);
+    await expect(memberDrawer.getByLabel("Assignee")).toHaveValue("");
+    await expect(memberDrawer.getByRole("button", { name: "Delete task" })).toHaveCount(0);
 
     const checkbox = memberDrawer.locator('input[type="checkbox"]');
     await checkbox.click();
     await expect(memberDrawer.getByText("1/1 done")).toBeVisible();
 
-    // Verify subtask completion persisted in MongoDB across page reload
+    await memberDrawer
+      .getByPlaceholder("Add a comment... Use @username to mention teammates")
+      .fill("Contributor comment from Kabir");
+    await memberDrawer.getByRole("button", { name: "Comment" }).click();
+    await expect(memberPage.getByText("Comment posted")).toBeVisible();
+
+    // Re-open drawer if project refresh closed it, then transition status to done
+    if ((await memberDrawer.count()) === 0) {
+      await memberPage.getByText("Audit upload pipeline").click();
+    }
+    await expect(memberDrawer.getByText("Contributor comment from Kabir")).toBeVisible();
+    await memberDrawer.getByLabel("Status").selectOption("done");
+    await memberDrawer.getByRole("button", { name: "Save task changes" }).click();
+    await expect(memberPage.getByText("Task updated")).toBeVisible();
+
+    // Verify subtask completion and status transition persisted in MongoDB across page reload
     await memberPage.reload();
     await memberPage.getByText("Audit upload pipeline").click();
     await expect(memberPage.locator(".drawer-panel").getByText("1/1 done")).toBeVisible();
+    await expect(memberPage.locator(".drawer-panel").getByLabel("Status")).toHaveValue("done");
+
+    // Verify backend RBAC returns 403 for member on DELETE task, POST sprint, and PATCH project settings
+    const pidMatch = attachmentUrl.match(/\/api\/v1\/tasks\/([^/]+)\/attachments\//);
+    const pid = pidMatch?.[1];
+    expect(pid).toBeTruthy();
+
+    const forbiddenStatuses = await memberPage.evaluate(async ({ apiBase, projectId }) => {
+      const tasksRes = await fetch(`${apiBase}/tasks/${projectId}`, { credentials: "include" });
+      const tasksJson = await tasksRes.json();
+      const firstTaskId = (tasksJson?.data?.tasks || tasksJson?.data || [])[0]?._id;
+
+      const [delTaskRes, createSprintRes, updateProjRes] = await Promise.all([
+        fetch(`${apiBase}/tasks/${projectId}/t/${firstTaskId}`, {
+          method: "DELETE",
+          credentials: "include",
+        }),
+        fetch(`${apiBase}/sprints/${projectId}`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Unauthorized Sprint" }),
+        }),
+        fetch(`${apiBase}/projects/${projectId}`, {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Hijacked" }),
+        }),
+      ]);
+
+      return {
+        firstTaskId,
+        deleteTask: delTaskRes.status,
+        createSprint: createSprintRes.status,
+        updateProject: updateProjRes.status,
+      };
+    }, { apiBase: "http://localhost:8100/api/v1", projectId: pid });
+
+    expect(forbiddenStatuses.firstTaskId).toBeTruthy();
+    expect(forbiddenStatuses.deleteTask).toBe(403);
+    expect(forbiddenStatuses.createSprint).toBe(403);
+    expect(forbiddenStatuses.updateProject).toBe(403);
 
     // 7. Admin deletes entire project via Settings UI
     await adminPage.getByRole("tab", { name: /Settings/ }).click();

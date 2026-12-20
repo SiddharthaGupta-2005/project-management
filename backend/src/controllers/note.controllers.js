@@ -28,7 +28,8 @@ const getNotes = asyncHandler(async (req, res) => {
       .populate("createdBy", "username fullName avatar")
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(limit),
+      .limit(limit)
+      .lean(),
   ]);
 
   return res
@@ -53,7 +54,9 @@ const getNoteById = asyncHandler(async (req, res) => {
   const note = await ProjectNote.findOne({
     _id: new mongoose.Types.ObjectId(noteId),
     project: new mongoose.Types.ObjectId(projectId),
-  }).populate("createdBy", "username fullName avatar");
+  })
+    .populate("createdBy", "username fullName avatar")
+    .lean();
 
   if (!note) {
     throw new ApiError(404, "Note not found");
@@ -103,7 +106,7 @@ const updateNote = asyncHandler(async (req, res) => {
       project: new mongoose.Types.ObjectId(projectId),
     },
     { content },
-    { new: true }
+    { new: true, runValidators: true }
   ).populate("createdBy", "username fullName avatar");
 
   if (!note) {

@@ -58,6 +58,14 @@ const userSchema = new Schema(
     emailVerificationExpiry: {
       type: Date,
     },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    passwordChangedAt: {
+      type: Date,
+    },
   },
   { timestamps: true }
 );
@@ -77,9 +85,16 @@ userSchema.methods.generateAccessToken = function () {
       _id: this._id,
       email: this.email,
       username: this.username,
+      tokenVersion: this.tokenVersion ?? 0,
+      tokenType: "access",
     },
     process.env.ACCESS_TOKEN_SECRET,
-    { expiresIn: process.env.ACCESS_TOKEN_EXPIRY || "1d" }
+    {
+      algorithm: "HS256",
+      expiresIn: process.env.ACCESS_TOKEN_EXPIRY || "1d",
+      issuer: process.env.JWT_ISSUER || "project-camp-api",
+      audience: process.env.JWT_AUDIENCE || "project-camp-client",
+    }
   );
 };
 
@@ -88,9 +103,16 @@ userSchema.methods.generateRefreshToken = function () {
     {
       _id: this._id,
       jti: crypto.randomUUID(),
+      tokenVersion: this.tokenVersion ?? 0,
+      tokenType: "refresh",
     },
     process.env.REFRESH_TOKEN_SECRET,
-    { expiresIn: process.env.REFRESH_TOKEN_EXPIRY || "10d" }
+    {
+      algorithm: "HS256",
+      expiresIn: process.env.REFRESH_TOKEN_EXPIRY || "10d",
+      issuer: process.env.JWT_ISSUER || "project-camp-api",
+      audience: process.env.JWT_AUDIENCE || "project-camp-client",
+    }
   );
 };
 

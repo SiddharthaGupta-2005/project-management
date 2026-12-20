@@ -109,7 +109,7 @@ describe("Multer real disk uploads and backend/src/index.js process bootstrap", 
     const savedFilename = decodeURIComponent(
       attachmentUrl.split("/attachments/").pop()
     );
-    expect(savedFilename).toMatch(/^\d+-spec__v1_\.txt$/);
+    expect(savedFilename).toMatch(/^\d+-[0-9a-f-]+-spec__v1_\.txt$/);
     const diskPath = path.join(uploads.uploadDir, savedFilename);
     expect(fs.existsSync(diskPath)).toBe(true);
     expect(fs.readFileSync(diskPath, "utf8")).toBe("hello file body");
@@ -139,10 +139,14 @@ describe("Multer real disk uploads and backend/src/index.js process bootstrap", 
       .put(`/api/v1/tasks/${project._id}/t/${taskId}`)
       .set("Authorization", `Bearer ${token}`)
       .field("title", "With Two Attachments")
-      .attach("attachments", Buffer.from("PNGDATA"), {
-        filename: "preview.png",
-        contentType: "image/png",
-      });
+      .attach(
+        "attachments",
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+        {
+          filename: "preview.png",
+          contentType: "image/png",
+        }
+      );
     expect(updateRes.status).toBe(200);
     expect(updateRes.body.data.attachments).toHaveLength(2);
 

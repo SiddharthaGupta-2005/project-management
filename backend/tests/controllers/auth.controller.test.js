@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/models/user.models.js", () => ({
@@ -7,6 +8,7 @@ vi.mock("../../src/models/user.models.js", () => ({
     findOne: vi.fn(),
     findById: vi.fn(),
     findByIdAndUpdate: vi.fn(),
+    findByIdAndDelete: vi.fn(),
     create: vi.fn(),
   },
 }));
@@ -147,6 +149,8 @@ describe("auth controllers", () => {
     });
 
     it("throws 500 when sanitized createdUser lookup returns null", async () => {
+      process.env.EMAIL_VERIFICATION_REDIRECT_URL =
+        "http://localhost:5173/verify-email";
       User.findOne.mockResolvedValueOnce(null);
       User.create.mockResolvedValueOnce({
         _id: "u-1",
@@ -201,7 +205,7 @@ describe("auth controllers", () => {
       expect(next.mock.calls[0][0].statusCode).toBe(400);
     });
 
-    it("throws 404 when user is not found", async () => {
+    it("throws 401 when user is not found (anti-enumeration)", async () => {
       User.findOne.mockResolvedValueOnce(null);
       const next = vi.fn();
       loginUser(
@@ -209,9 +213,9 @@ describe("auth controllers", () => {
         createMockRes(),
         next
       );
-      await flushAsync();
+      await vi.waitFor(() => expect(next).toHaveBeenCalledTimes(1));
 
-      expect(next.mock.calls[0][0].statusCode).toBe(404);
+      expect(next.mock.calls[0][0].statusCode).toBe(401);
     });
 
     it("throws 401 when password is incorrect", async () => {
@@ -295,11 +299,15 @@ describe("auth controllers", () => {
         httpOnly: true,
         secure: true,
         sameSite: "lax",
+        path: "/",
+        maxAge: 24 * 60 * 60 * 1000,
       });
       expect(res.cookie).toHaveBeenCalledWith("refreshToken", "ref-tok", {
         httpOnly: true,
         secure: true,
         sameSite: "lax",
+        path: "/api/v1/auth",
+        maxAge: 10 * 24 * 60 * 60 * 1000,
       });
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json.mock.calls[0][0].data).toEqual({
@@ -344,6 +352,8 @@ describe("auth controllers", () => {
         httpOnly: true,
         secure: true,
         sameSite: "none",
+        path: "/",
+        maxAge: 24 * 60 * 60 * 1000,
         domain: ".example.com",
       });
     });
@@ -360,18 +370,20 @@ describe("auth controllers", () => {
 
       expect(User.findByIdAndUpdate).toHaveBeenCalledWith(
         "u-1",
-        { $set: { refreshToken: "" } },
+        { $set: { refreshToken: "" }, $inc: { tokenVersion: 1 } },
         { new: true }
       );
       expect(res.clearCookie).toHaveBeenCalledWith("accessToken", {
         httpOnly: true,
         secure: false,
         sameSite: "lax",
+        path: "/",
       });
       expect(res.clearCookie).toHaveBeenCalledWith("refreshToken", {
         httpOnly: true,
         secure: false,
         sameSite: "lax",
+        path: "/api/v1/auth",
       });
       expect(res.status).toHaveBeenCalledWith(200);
     });
@@ -457,6 +469,8 @@ describe("auth controllers", () => {
       await flushAsync();
       expect(next2.mock.calls[0][0].statusCode).toBe(409);
 
+      process.env.EMAIL_VERIFICATION_REDIRECT_URL =
+        "https://app.example.com/verify-email";
       const userDoc = {
         email: "a@example.com",
         username: "ananya",
@@ -474,7 +488,7 @@ describe("auth controllers", () => {
         {
           user: { _id: "u-1" },
           protocol: "https",
-          get: vi.fn(() => "api.example.com"),
+          get: vi.fn(() => "evil-attacker.example.com"),
         },
         res3,
         vi.fn()
@@ -483,7 +497,7 @@ describe("auth controllers", () => {
       expect(sendEmail).toHaveBeenCalled();
       expect(emailVerificationMailgenContent).toHaveBeenCalledWith(
         "ananya",
-        "https://api.example.com/api/v1/auth/verify-email/new-tok"
+        "https://app.example.com/verify-email/new-tok"
       );
       expect(res3.status).toHaveBeenCalledWith(200);
     });
@@ -534,9 +548,20 @@ describe("auth controllers", () => {
     });
 
     it("throws 401 when refresh token does not match stored user refreshToken", async () => {
-      const token = jwt.sign({ _id: "u-1" }, process.env.REFRESH_TOKEN_SECRET);
+      const uid = new mongoose.Types.ObjectId().toString();
+      const token = jwt.sign(
+        { _id: uid, tokenType: "refresh", tokenVersion: 0 },
+        process.env.REFRESH_TOKEN_SECRET,
+        {
+          algorithm: "HS256",
+          issuer: "project-camp-api",
+          audience: "project-camp-client",
+        }
+      );
       User.findById.mockResolvedValueOnce({
-        _id: "u-1",
+        _id: uid,
+        isEmailVerified: true,
+        tokenVersion: 0,
         refreshToken: "different-token",
       });
 
@@ -566,9 +591,20 @@ describe("auth controllers", () => {
     });
 
     it("throws 401 when stored refreshToken was cleared/revoked", async () => {
-      const token = jwt.sign({ _id: "u-1" }, process.env.REFRESH_TOKEN_SECRET);
+      const uid = new mongoose.Types.ObjectId().toString();
+      const token = jwt.sign(
+        { _id: uid, tokenType: "refresh", tokenVersion: 0 },
+        process.env.REFRESH_TOKEN_SECRET,
+        {
+          algorithm: "HS256",
+          issuer: "project-camp-api",
+          audience: "project-camp-client",
+        }
+      );
       User.findById.mockResolvedValueOnce({
-        _id: "u-1",
+        _id: uid,
+        isEmailVerified: true,
+        tokenVersion: 0,
         refreshToken: "",
       });
 
@@ -586,16 +622,24 @@ describe("auth controllers", () => {
     });
 
     it("rotates access and refresh tokens when refresh token hash matches", async () => {
+      const uid = new mongoose.Types.ObjectId().toString();
       const incoming = jwt.sign(
-        { _id: "u-1" },
-        process.env.REFRESH_TOKEN_SECRET
+        { _id: uid, tokenType: "refresh", tokenVersion: 0 },
+        process.env.REFRESH_TOKEN_SECRET,
+        {
+          algorithm: "HS256",
+          issuer: "project-camp-api",
+          audience: "project-camp-client",
+        }
       );
       const incomingHash = crypto
         .createHash("sha256")
         .update(incoming)
         .digest("hex");
       const userDoc = {
-        _id: "u-1",
+        _id: uid,
+        isEmailVerified: true,
+        tokenVersion: 0,
         refreshToken: incomingHash,
         generateAccessToken: vi.fn(() => "next-acc"),
         generateRefreshToken: vi.fn(() => "next-ref"),
@@ -638,16 +682,19 @@ describe("auth controllers", () => {
   });
 
   describe("forgot, reset, and change password", () => {
-    it("forgotPasswordRequest throws 404 for unknown email and sends email for existing user", async () => {
+    it("forgotPasswordRequest returns uniform 200 for unknown email (anti-enumeration) and sends email for existing user", async () => {
+      const unknownRes = createMockRes();
       const next1 = vi.fn();
       User.findOne.mockResolvedValueOnce(null);
       forgotPasswordRequest(
         { body: { email: "missing@example.com" } },
-        createMockRes(),
+        unknownRes,
         next1
       );
       await flushAsync();
-      expect(next1.mock.calls[0][0].statusCode).toBe(404);
+      expect(next1).not.toHaveBeenCalled();
+      expect(unknownRes.status).toHaveBeenCalledWith(200);
+      expect(sendEmail).not.toHaveBeenCalled();
 
       process.env.FORGOT_PASSWORD_REDIRECT_URL =
         "http://localhost:5173/reset-password";
@@ -746,6 +793,119 @@ describe("auth controllers", () => {
       expect(userDoc.password).toBe("newPassword123");
       expect(userDoc.refreshToken).toBe("");
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it("registerUser maps concurrent Mongo 11000 duplicate-key errors to 409 Conflict", async () => {
+      User.findOne.mockResolvedValueOnce(null);
+      const dupErr = new Error("E11000 duplicate key");
+      dupErr.code = 11000;
+      User.create.mockRejectedValueOnce(dupErr);
+      process.env.EMAIL_VERIFICATION_REDIRECT_URL =
+        "http://localhost:5173/verify-email";
+
+      const next = vi.fn();
+      registerUser(
+        {
+          body: {
+            email: "race@example.com",
+            username: "raceuser",
+            password: "password123",
+            fullName: "Race User",
+          },
+        },
+        createMockRes(),
+        next
+      );
+      await flushAsync();
+
+      expect(next.mock.calls[0][0].statusCode).toBe(409);
+      expect(next.mock.calls[0][0].message).toContain("already exists");
+    });
+
+    it("forgotPasswordRequest suppresses email during cooldown with generic 200 and rolls back token on SMTP failure (503)", async () => {
+      process.env.FORGOT_PASSWORD_REDIRECT_URL =
+        "http://localhost:5173/reset-password";
+      const recentExpiry = Date.now() + 20 * 60 * 1000 - 10 * 1000; // issued 10s ago
+      const cooldownUser = {
+        email: "a@example.com",
+        username: "ananya",
+        forgotPasswordToken: "prev-hash",
+        forgotPasswordExpiry: recentExpiry,
+        generateTemporaryToken: vi.fn(),
+        save: vi.fn(),
+      };
+      User.findOne.mockResolvedValueOnce(cooldownUser);
+      const cooldownRes = createMockRes();
+      forgotPasswordRequest(
+        { body: { email: "a@example.com" } },
+        cooldownRes,
+        vi.fn()
+      );
+      await flushAsync();
+
+      expect(cooldownRes.status).toHaveBeenCalledWith(200);
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(cooldownUser.save).not.toHaveBeenCalled();
+
+      const smtpFailUser = {
+        email: "a@example.com",
+        username: "ananya",
+        forgotPasswordToken: "old-hash",
+        forgotPasswordExpiry: Date.now() - 60_000,
+        generateTemporaryToken: () => ({
+          unHashedToken: "new-raw",
+          hashedToken: "new-hash",
+          tokenExpiry: Date.now() + 20 * 60 * 1000,
+        }),
+        save: vi.fn().mockResolvedValue(undefined),
+      };
+      User.findOne.mockResolvedValueOnce(smtpFailUser);
+      sendEmail.mockRejectedValueOnce(new Error("SMTP down"));
+      const next = vi.fn();
+      forgotPasswordRequest(
+        { body: { email: "a@example.com" } },
+        createMockRes(),
+        next
+      );
+      await flushAsync();
+
+      expect(next.mock.calls[0][0].statusCode).toBe(503);
+      expect(smtpFailUser.forgotPasswordToken).toBe("old-hash");
+      expect(smtpFailUser.save).toHaveBeenCalledTimes(2);
+    });
+
+    it("resendEmailVerification rolls back token fields when sendEmail fails (503)", async () => {
+      process.env.EMAIL_VERIFICATION_REDIRECT_URL =
+        "http://localhost:5173/verify-email";
+      const prevExpiry = Date.now() - 60_000;
+      const userDoc = {
+        email: "unverified@example.com",
+        username: "ananya",
+        isEmailVerified: false,
+        emailVerificationToken: "old-verify-hash",
+        emailVerificationExpiry: prevExpiry,
+        generateTemporaryToken: () => ({
+          unHashedToken: "new-raw",
+          hashedToken: "new-verify-hash",
+          tokenExpiry: Date.now() + 20 * 60 * 1000,
+        }),
+        save: vi.fn().mockResolvedValue(undefined),
+      };
+      User.findById.mockResolvedValueOnce(userDoc);
+      sendEmail.mockRejectedValueOnce(new Error("SMTP down"));
+      const next = vi.fn();
+
+      resendEmailVerification(
+        { user: { _id: "u-1" }, body: {} },
+        createMockRes(),
+        next
+      );
+      await flushAsync();
+
+      expect(next.mock.calls[0][0].statusCode).toBe(503);
+      expect(userDoc.emailVerificationToken).toBe("old-verify-hash");
+      expect(userDoc.emailVerificationExpiry).toBe(prevExpiry);
+      expect(userDoc.save).toHaveBeenCalledTimes(2);
     });
   });
 });

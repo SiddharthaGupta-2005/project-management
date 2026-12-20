@@ -8,7 +8,11 @@ export function isDemoEnabled(env = import.meta.env) {
   return !env.PROD;
 }
 
-export function AuthPage({ initialMode = "login", routeToken = "" }) {
+export function AuthPage({
+  initialMode = "login",
+  routeToken = "",
+  onClearRoute,
+}) {
   const { login, register, enterDemoMode } = useAuth();
   const demoEnabled = isDemoEnabled();
   const [mode, setMode] = useState(initialMode);
@@ -19,6 +23,16 @@ export function AuthPage({ initialMode = "login", routeToken = "" }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  const clearTokenRoute = () => {
+    if (
+      window.location.pathname.startsWith("/verify-email") ||
+      window.location.pathname.startsWith("/reset-password")
+    ) {
+      window.history.replaceState({}, "", "/");
+    }
+    onClearRoute?.();
+  };
 
   useEffect(() => {
     if (mode === "verify" && routeToken) {
@@ -32,18 +46,12 @@ export function AuthPage({ initialMode = "login", routeToken = "" }) {
         .catch((err) => {
           setError(err.message);
         })
-        .finally(() => setBusy(false));
+        .finally(() => {
+          clearTokenRoute();
+          setBusy(false);
+        });
     }
   }, [mode, routeToken]);
-
-  const clearTokenRoute = () => {
-    if (
-      window.location.pathname.startsWith("/verify-email") ||
-      window.location.pathname.startsWith("/reset-password")
-    ) {
-      window.history.replaceState({}, "", "/");
-    }
-  };
 
   const switchMode = (next) => {
     clearTokenRoute();

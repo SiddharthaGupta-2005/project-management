@@ -22,11 +22,13 @@ describe("Sidebar, Modal, ThemePicker, AccountModal, and ToastStack", () => {
   let api;
   let notifyMock;
   let logoutMock;
+  let clearLocalSessionMock;
   let dismissToastMock;
 
   beforeEach(() => {
     notifyMock = vi.fn();
     logoutMock = vi.fn();
+    clearLocalSessionMock = vi.fn();
     dismissToastMock = vi.fn();
     api = {
       changePassword: vi.fn().mockResolvedValue({ data: {} }),
@@ -44,6 +46,7 @@ describe("Sidebar, Modal, ThemePicker, AccountModal, and ToastStack", () => {
       api,
       notify: notifyMock,
       logout: logoutMock,
+      clearLocalSession: clearLocalSessionMock,
       toasts: [],
       dismissToast: dismissToastMock,
     });
@@ -196,8 +199,9 @@ describe("Sidebar, Modal, ThemePicker, AccountModal, and ToastStack", () => {
         oldPassword: "oldPass123",
         newPassword: "newPass123",
       });
-      expect(notifyMock).toHaveBeenCalledWith(
-        "Password updated successfully",
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(clearLocalSessionMock).toHaveBeenCalledWith(
+        "Password updated. Please sign in with your new password.",
         "success"
       );
       expect(screen.getByLabelText("Current password")).toHaveValue("");

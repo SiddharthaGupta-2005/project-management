@@ -62,14 +62,19 @@ describe("mail utility", () => {
       ),
     });
 
-    expect(createTransportMock).toHaveBeenCalledWith({
-      host: "sandbox.smtp.mailtrap.io",
-      port: 587,
-      auth: {
-        user: "smtp-user",
-        pass: "smtp-pass",
-      },
-    });
+    expect(createTransportMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: "sandbox.smtp.mailtrap.io",
+        port: 587,
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
+        auth: {
+          user: "smtp-user",
+          pass: "smtp-pass",
+        },
+      })
+    );
     expect(sendMailMock).toHaveBeenCalledTimes(1);
     const mailArg = sendMailMock.mock.calls[0][0];
     expect(mailArg.from).toBe("team@projectcamp.dev");
@@ -129,15 +134,17 @@ describe("mail utility", () => {
       mailgenContent: emailVerificationMailgenContent("user", "https://app.test/v"),
     });
 
-    expect(createTransportMock).toHaveBeenCalledWith({
-      host: "smtp.sendgrid.net",
-      port: 465,
-      secure: true,
-      auth: {
-        user: "apikey",
-        pass: "sg-secret",
-      },
-    });
+    expect(createTransportMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: "smtp.sendgrid.net",
+        port: 465,
+        secure: true,
+        auth: {
+          user: "apikey",
+          pass: "sg-secret",
+        },
+      })
+    );
 
     process.env.SMTP_SECURE = "false";
     sendMailMock.mockResolvedValueOnce({ messageId: "m-4" });
@@ -183,5 +190,29 @@ describe("mail utility", () => {
       "Email service failed in production:",
       "Auth failed 535"
     );
+  });
+
+  it("escapes username HTML in Mailgen content and rejects CRLF/multi-recipient email inputs", async () => {
+    const content = emailVerificationMailgenContent(
+      '<img src="x" onerror="alert(1)">',
+      "https://app.test/verify/tok"
+    );
+    expect(content.body.name).toBe("&lt;img src=&quot;x&quot; onerror=&quot;alert(1)&quot;&gt;");
+
+    await expect(
+      sendEmail({
+        email: "a@example.com, bcc@evil.com",
+        subject: "Test",
+        mailgenContent: content,
+      })
+    ).rejects.toThrow("Recipient email address is invalid");
+
+    await expect(
+      sendEmail({
+        email: "user@example.com",
+        subject: "Hello\r\nBcc: evil@attacker.com",
+        mailgenContent: content,
+      })
+    ).rejects.toThrow("Email subject contains invalid characters");
   });
 });

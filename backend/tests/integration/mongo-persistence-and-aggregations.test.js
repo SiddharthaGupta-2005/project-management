@@ -296,7 +296,7 @@ describe("MongoDB persistence, indexes, $lookup aggregations, cascade deletes, a
     expect(detailRes.body.data.subtasks).toHaveLength(1);
     expect(detailRes.body.data.subtasks[0].createdBy.username).toBe("pa_user");
 
-    // 4. Member can toggle isCompleted, forbidden from renaming title (403)
+    // 4. Member can toggle isCompleted and update subtask title (Jira contributor model)
     const toggleRes = await request(app)
       .put(`/api/v1/tasks/${projectId}/st/${subTaskId}`)
       .set("Authorization", `Bearer ${memberToken}`)
@@ -304,11 +304,12 @@ describe("MongoDB persistence, indexes, $lookup aggregations, cascade deletes, a
     expect(toggleRes.status).toBe(200);
     expect(toggleRes.body.data.isCompleted).toBe(true);
 
-    const renameForbidden = await request(app)
+    const renameRes = await request(app)
       .put(`/api/v1/tasks/${projectId}/st/${subTaskId}`)
       .set("Authorization", `Bearer ${memberToken}`)
-      .send({ title: "Hijacked" });
-    expect(renameForbidden.status).toBe(403);
+      .send({ title: "Member Updated Subtask" });
+    expect(renameRes.status).toBe(200);
+    expect(renameRes.body.data.title).toBe("Member Updated Subtask");
 
     // 5. Unassign task by sending assignedTo: "" (real validator + controller + Mongoose check)
     const unassignRes = await request(app)
@@ -494,12 +495,12 @@ describe("MongoDB persistence, indexes, $lookup aggregations, cascade deletes, a
       .set("Authorization", `Bearer ${admin1Token}`);
     expect(removeLast.status).toBe(400);
 
-    // Regression: addMemberToProject must also reject demoting the sole remaining admin (400)
+    // Regression: addMemberToProject must reject duplicate/existing members (409) instead of overwriting role
     const demoteViaAddMember = await request(app)
       .post(`/api/v1/projects/${project._id}/members`)
       .set("Authorization", `Bearer ${admin1Token}`)
       .send({ email: "admin1@example.com", role: "member" });
-    expect(demoteViaAddMember.status).toBe(400);
+    expect(demoteViaAddMember.status).toBe(409);
     expect(
       (
         await ProjectMember.findOne({
@@ -724,5 +725,35 @@ describe("MongoDB persistence, indexes, $lookup aggregations, cascade deletes, a
       .post("/api/v1/auth/refresh-token")
       .send({ refreshToken: refresh2 });
     expect(reuseAfterReset.status).toBe(401);
+  });
+
+  it("syncs and creates query-aligned compound indexes across Task, SubTask, ProjectMember, and ProjectNote", async () => {
+    await Promise.all([
+      Task.syncIndexes(),
+      SubTask.syncIndexes(),
+      ProjectMember.syncIndexes(),
+      ProjectNote.syncIndexes(),
+    ]);
+
+    const [taskIndexes, subTaskIndexes, memberIndexes, noteIndexes] =
+      await Promise.all([
+        Task.collection.indexes(),
+        SubTask.collection.indexes(),
+        ProjectMember.collection.indexes(),
+        ProjectNote.collection.indexes(),
+      ]);
+
+    const hasIndex = (indexes, keySpec) =>
+      indexes.some(
+        (idx) => JSON.stringify(idx.key) === JSON.stringify(keySpec)
+      );
+
+    expect(hasIndex(taskIndexes, { project: 1, createdAt: -1 })).toBe(true);
+    expect(hasIndex(taskIndexes, { project: 1, status: 1 })).toBe(true);
+    expect(hasIndex(taskIndexes, { assignedTo: 1 })).toBe(true);
+    expect(hasIndex(subTaskIndexes, { task: 1, createdAt: 1 })).toBe(true);
+    expect(hasIndex(memberIndexes, { user: 1, project: 1 })).toBe(true);
+    expect(hasIndex(memberIndexes, { project: 1, createdAt: 1 })).toBe(true);
+    expect(hasIndex(noteIndexes, { project: 1, createdAt: -1 })).toBe(true);
   });
 });
